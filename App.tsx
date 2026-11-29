@@ -12,7 +12,6 @@ import {
   Platform,
   FlatList,
   Modal,
-  Switch,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import QRCode from 'react-native-qrcode-svg';
@@ -142,7 +141,11 @@ function LunaApp() {
 
   // Voice Call
   const [isCalling, setIsCalling] = useState(false);
-  const [callData, setCallData] = useState({ name: '', reason: '' });
+  const [callData, setCallData] = useState<{ name: string; reason: string; autoStart?: boolean }>({
+    name: '',
+    reason: '',
+    autoStart: false,
+  });
 
   // Settings
   const [backendUrl, setBackendUrl] = useState('');
@@ -372,7 +375,7 @@ function LunaApp() {
 
     socket.on('incoming_call', (data) => {
       addLog(`Incoming call from ${data.contact}...`);
-      setCallData({ name: data.contact, reason: data.reason });
+      setCallData({ name: data.contact, reason: data.reason, autoStart: false });
       setIsCalling(true);
       displayNotification('🚨 Luna Emergency Call', `Incoming call regarding ${data.contact}`);
     });
@@ -502,6 +505,7 @@ function LunaApp() {
         socket={socketRef}
         callerName={callData.name || 'Idris'}
         reason={callData.reason}
+        autoStart={callData.autoStart}
         onEndCall={() => setIsCalling(false)}
       />
     );
@@ -570,25 +574,26 @@ function LunaApp() {
 
                   <View style={s.divider} />
 
-                  {/* Inline Pause Switch */}
-                  <View style={s.pauseRow}>
+                  {/* Prominent Pause / Resume Button */}
+                  <TouchableOpacity
+                    style={[s.pauseBtn, isPaused && s.pauseBtnResumable]}
+                    activeOpacity={0.85}
+                    onPress={() => {
+                      const nextPaused = !isPaused;
+                      setIsPaused(nextPaused);
+                      socketRef?.emit(nextPaused ? 'pause_bot' : 'resume_bot');
+                    }}
+                  >
+                    <Text style={s.pauseBtnIcon}>{isPaused ? '▶️' : '⏸️'}</Text>
                     <View style={{ flex: 1 }}>
-                      <Text style={s.pauseTitle}>{isPaused ? 'Auto-Reply Paused' : 'Auto-Reply Enabled'}</Text>
-                      <Text style={s.pauseDesc}>
-                        {isPaused ? 'Incoming messages are logged only' : 'Luna responds to contacts automatically'}
+                      <Text style={[s.pauseBtnTitle, isPaused && { color: '#34D399' }]}>
+                        {isPaused ? 'Resume Luna' : 'Pause Luna'}
+                      </Text>
+                      <Text style={s.pauseBtnDesc}>
+                        {isPaused ? 'Paused — tap to start replying again' : 'Auto-replying — tap to pause temporarily'}
                       </Text>
                     </View>
-                    <Switch
-                      value={!isPaused}
-                      onValueChange={(active) => {
-                        const paused = !active;
-                        setIsPaused(paused);
-                        socketRef?.emit(paused ? 'pause_bot' : 'resume_bot');
-                      }}
-                      trackColor={{ false: '#273052', true: C.green + '77' }}
-                      thumbColor={!isPaused ? C.green : C.textDim}
-                    />
-                  </View>
+                  </TouchableOpacity>
                 </View>
 
                 {/* Quick Stats */}
@@ -646,7 +651,7 @@ function LunaApp() {
               style={s.voiceCard}
               activeOpacity={0.85}
               onPress={() => {
-                setCallData({ name: 'Idris (Test)', reason: 'Voice Assistant Check' });
+                setCallData({ name: 'Idris (Test)', reason: 'Voice Assistant Check', autoStart: true });
                 setIsCalling(true);
               }}
             >
@@ -1224,9 +1229,23 @@ const s = StyleSheet.create({
     justifyContent: 'center',
   },
   divider: { height: 1, backgroundColor: C.border, marginVertical: 16 },
-  pauseRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  pauseTitle: { color: C.text, fontSize: 15, fontWeight: '700' },
-  pauseDesc: { color: C.textMuted, fontSize: 12, marginTop: 2 },
+  pauseBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: C.orangeSoft,
+    borderWidth: 1,
+    borderColor: C.orange + '55',
+    borderRadius: 14,
+    padding: 14,
+  },
+  pauseBtnResumable: {
+    backgroundColor: C.greenSoft,
+    borderColor: C.green + '66',
+  },
+  pauseBtnIcon: { fontSize: 22 },
+  pauseBtnTitle: { color: C.orange, fontSize: 16, fontWeight: '800' },
+  pauseBtnDesc: { color: C.textDim, fontSize: 12, marginTop: 2 },
 
   // Dashboard - Stats
   statsRow: { flexDirection: 'row', gap: 10, marginBottom: 20 },

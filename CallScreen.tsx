@@ -12,6 +12,7 @@ interface CallScreenProps {
   onEndCall: () => void;
   callerName?: string;
   reason?: string;
+  autoStart?: boolean;
 }
 
 interface TranscriptTurn {
@@ -20,27 +21,38 @@ interface TranscriptTurn {
   text: string;
 }
 
-export default function CallScreen({ socket, onEndCall, callerName = 'Idris', reason }: CallScreenProps) {
-  const [callState, setCallState] = useState<'incoming' | 'active'>('incoming');
-  const [status, setStatus] = useState('Incoming Call...');
+export default function CallScreen({
+  socket,
+  onEndCall,
+  callerName = 'Idris',
+  reason,
+  autoStart = false,
+}: CallScreenProps) {
+  const [callState, setCallState] = useState<'incoming' | 'active'>(autoStart ? 'active' : 'incoming');
+  const [status, setStatus] = useState(autoStart ? 'Connecting call...' : 'Incoming Call...');
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isListening, setIsListening] = useState(false);
-  const [autoListen, setAutoListen] = useState(true);
+  const [isMuted, setIsMuted] = useState(false);
   const [partialText, setPartialText] = useState('');
   const [transcript, setTranscript] = useState<TranscriptTurn[]>([]);
   const [elapsedSec, setElapsedSec] = useState(0);
 
   const pulseAnim = useRef(new Animated.Value(1)).current;
+  const isMountedRef = useRef(true);
   const isProcessing = useRef(false);
   const isSpeakingRef = useRef(false);
   const isListeningRef = useRef(false);
-  const autoListenRef = useRef(true);
+  const isMutedRef = useRef(false);
   const replyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const listenRetryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const transcriptScrollRef = useRef<ScrollView>(null);
 
   useEffect(() => {
-    autoListenRef.current = autoListen;
-  }, [autoListen]);
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   // ── Call Timer ────────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -61,7 +73,7 @@ export default function CallScreen({ socket, onEndCall, callerName = 'Idris', re
     const loop = callState === 'active'
       ? Animated.loop(
           Animated.sequence([
-            Animated.timing(pulseAnim, { toValue: 1.16, duration: 750, useNativeDriver: true, easing: Easing.inOut(Easing.ease) }),
+            Animated.timing(pulseAnim, { toValue: 1.15, duration: 750, useNativeDriver: true, easing: Easing.inOut(Easing.ease) }),
             Animated.timing(pulseAnim, { toValue: 1,    duration: 750, useNativeDriver: true, easing: Easing.inOut(Easing.ease) }),
           ]),
         )
@@ -76,8 +88,17 @@ export default function CallScreen({ socket, onEndCall, callerName = 'Idris', re
   }, [pulseAnim, callState]);
 
   const addTurn = (sender: 'idris' | 'luna', text: string) => {
+    if (!isMountedRef.current) return;
     setTranscript(prev => [...prev, { id: `${Date.now()}-${Math.random()}`, sender, text }]);
     setTimeout(() => transcriptScrollRef.current?.scrollToEnd({ animated: true }), 80);
+  };
+
+  const scheduleAutoListen = (delayMs = 350) => {
+    if (listenRetryRef.current) clearTimeout(listenRetryRef.current);
+    listenRetryRef.current = setTimeout(() => {
+      if (!isMountedRef.current || isMutedRef.current || isSpeakingRef.current || isProcessing.current) return;
+      startListening();
+    }, delayMs);
   };
 
   // ── Call Active Setup ───────────────────────────────────────────────────────────
@@ -86,16 +107,6 @@ export default function CallScreen({ socket, onEndCall, callerName = 'Idris', re
 
     socket?.emit('voice_start', { callerName, reason });
 
-    Tts.setDefaultRate(0.5);
-    Tts.setDefaultPitch(1.0);
-
-    Tts.voices().then(voices => {
-      const pick = voices.find(v =>
-        v.language?.startsWith('en') && v.name?.toLowerCase().includes('female'),
-      ) || voices.find(v => v.language?.startsWith('en'));
-      if (pick) Tts.setDefaultVoice(pick.id);
-    }).catch(() => {});
-
     const onStart = () => {
       isSpeakingRef.current = true;
       setIsSpeaking(true);
@@ -103,30 +114,27 @@ export default function CallScreen({ socket, onEndCall, callerName = 'Idris', re
     const onFinish = () => {
       isSpeakingRef.current = false;
       setIsSpeaking(false);
-      if (!isProcessing.current && autoListenRef.current) {
-        setTimeout(() => {
-          if (!isSpeakingRef.current && !isProcessing.current) {
-            startListening();
-          }
-        }, 350);
-      } else if (!isProcessing.current) {
-        setStatus('Tap mic to speak');
+      if (!isProcessing.current && !isMutedRef.current) {
+        scheduleAutoListen(300);
+      } else if (isMutedRef.current) {
+        setStatus('Mic Muted');
       }
     };
-    const onError = () => {
+    const onTtsDoneOrErr = () => {
       isSpeakingRef.current = false;
       setIsSpeaking(false);
     };
 
     Tts.addEventListener('tts-start', onStart);
     Tts.addEventListener('tts-finish', onFinish);
-    Tts.addEventListener('tts-error', onError);
+    Tts.addEventListener('tts-cancel', onTtsDoneOrErr);
+    Tts.addEventListener('tts-error', onTtsDoneOrErr);
 
     Voice.onSpeechStart = () => {
       isListeningRef.current = true;
       setIsListening(true);
       setPartialText('');
-      setStatus('Listening...');
+      setStatus('Listening… speak naturally');
     };
     Voice.onSpeechPartialResults = (event: any) => {
       const partial = event?.value?.[0] || '';
@@ -135,15 +143,28 @@ export default function CallScreen({ socket, onEndCall, callerName = 'Idris', re
     Voice.onSpeechEnd = () => {
       isListeningRef.current = false;
       setIsListening(false);
-      setStatus(isProcessing.current ? 'Thinking...' : 'Processing speech...');
+      if (isProcessing.current) {
+        setStatus('Thinking via NVIDIA AI…');
+      }
     };
     Voice.onSpeechResults = onSpeechResult;
-    Voice.onSpeechError = () => {
+    Voice.onSpeechError = (e: any) => {
       isListeningRef.current = false;
       setIsListening(false);
       setPartialText('');
-      if (!isProcessing.current && !isSpeakingRef.current) {
-        setStatus('Tap mic to speak');
+
+      const code = String(e?.error?.code || '');
+      // 6 = speech timeout, 7 = no match, 5 = client side, 8 = busy -> keep real-time loop alive!
+      if (!isMutedRef.current && !isSpeakingRef.current && !isProcessing.current) {
+        if (code === '9') {
+          setStatus('Microphone permission required');
+        } else if (code === '6' || code === '7' || code === '8' || code === '5') {
+          setStatus('Listening…');
+          scheduleAutoListen(450);
+        } else {
+          setStatus(`Listening retry (${e?.error?.message || code || 'error'})…`);
+          scheduleAutoListen(900);
+        }
       }
     };
 
@@ -155,35 +176,62 @@ export default function CallScreen({ socket, onEndCall, callerName = 'Idris', re
       isProcessing.current = false;
       const reply = (data?.text || '').replace(/sufiyan/gi, 'Idris').trim();
       if (!reply) {
-        setStatus('Tap mic to speak');
+        scheduleAutoListen(300);
         return;
       }
       addTurn('luna', reply);
-      setStatus('Luna is speaking...');
+      setStatus('Luna is speaking…');
       Tts.speak(reply);
     };
     socket?.on('voice_reply', handleVoiceReply);
 
-    requestMicPermission().then(granted => {
-      if (granted) {
-        const cleanReason = reason ? reason.replace(/sufiyan/gi, 'Idris') : '';
-        const greet = cleanReason && cleanReason !== 'Voice Assistant Check'
-          ? `Hi Idris, I am calling about ${cleanReason}. How can I help?`
-          : `Hi Idris, I am Luna. What can I help you with?`;
-        addTurn('luna', greet);
-        setStatus('Luna is speaking...');
-        Tts.speak(greet);
-      } else {
+    const initCall = async () => {
+      const granted = await requestMicPermission();
+      if (!isMountedRef.current) return;
+      if (!granted) {
         setStatus('Microphone permission denied');
+        return;
       }
-    });
+
+      try {
+        const available = await Voice.isAvailable();
+        if (!available) {
+          setStatus('No speech recognition service found on device');
+        }
+      } catch (_) {}
+
+      try {
+        await Tts.getInitStatus();
+        await Tts.setDefaultRate(0.5);
+        await Tts.setDefaultPitch(1.0);
+        const voices = await Tts.voices();
+        const pick = voices.find(v =>
+          v.language?.startsWith('en') && v.name?.toLowerCase().includes('female'),
+        ) || voices.find(v => v.language?.startsWith('en'));
+        if (pick) await Tts.setDefaultVoice(pick.id);
+      } catch (_) {}
+
+      if (!isMountedRef.current) return;
+      const cleanReason = reason ? reason.replace(/sufiyan/gi, 'Idris') : '';
+      const greet = cleanReason && cleanReason !== 'Voice Assistant Check'
+        ? `Hi Idris, I am calling about ${cleanReason}. How can I help?`
+        : `Hi Idris, I am Luna. What can I help you with?`;
+
+      addTurn('luna', greet);
+      setStatus('Luna is speaking…');
+      Tts.speak(greet);
+    };
+
+    initCall();
 
     return () => {
       if (replyTimeoutRef.current) clearTimeout(replyTimeoutRef.current);
+      if (listenRetryRef.current) clearTimeout(listenRetryRef.current);
       Tts.removeAllListeners('tts-start');
       Tts.removeAllListeners('tts-finish');
+      Tts.removeAllListeners('tts-cancel');
       Tts.removeAllListeners('tts-error');
-      try { Voice.destroy().then(Voice.removeAllListeners); } catch (e) {}
+      try { Voice.destroy(); } catch (e) {}
       Tts.stop();
       socket?.off('voice_reply', handleVoiceReply);
     };
@@ -194,36 +242,58 @@ export default function CallScreen({ socket, onEndCall, callerName = 'Idris', re
     if (Platform.OS !== 'android') return true;
     const result = await PermissionsAndroid.request(
       PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
-      { title: 'Microphone', message: 'Luna needs mic access for voice calls.', buttonPositive: 'OK' },
+      { title: 'Microphone', message: 'Luna needs mic access for live voice calls.', buttonPositive: 'OK' },
     );
     return result === PermissionsAndroid.RESULTS.GRANTED;
   };
 
   const startListening = async () => {
-    if (isSpeakingRef.current || isProcessing.current || isListeningRef.current) return;
+    if (!isMountedRef.current || isMutedRef.current || isSpeakingRef.current || isProcessing.current || isListeningRef.current) return;
     try {
       setPartialText('');
-      await Voice.start('en-US');
-    } catch (e) {
+      await Voice.start('en-US', {
+        EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: 1400,
+        EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS: 1200,
+      });
+    } catch (e: any) {
       isListeningRef.current = false;
       setIsListening(false);
-      setStatus('Tap mic to speak');
+      setStatus(`Speech error: ${e?.message || 'Retrying…'}`);
+      scheduleAutoListen(1200);
     }
   };
 
-  const stopListening = async () => {
-    try {
-      await Voice.stop();
-    } catch (_) {}
+  const toggleMute = async () => {
+    const nextMuted = !isMutedRef.current;
+    isMutedRef.current = nextMuted;
+    setIsMuted(nextMuted);
+
+    if (nextMuted) {
+      if (listenRetryRef.current) clearTimeout(listenRetryRef.current);
+      try { await Voice.cancel(); } catch (_) {}
+      isListeningRef.current = false;
+      setIsListening(false);
+      setPartialText('');
+      setStatus('Mic Muted');
+    } else {
+      setStatus('Mic Active…');
+      if (!isSpeakingRef.current && !isProcessing.current) {
+        scheduleAutoListen(150);
+      }
+    }
   };
 
-  const interruptAndSpeak = async () => {
+  const interruptLuna = async () => {
     try {
       Tts.stop();
       isSpeakingRef.current = false;
       setIsSpeaking(false);
       isProcessing.current = false;
-      setTimeout(() => startListening(), 150);
+      if (isMutedRef.current) {
+        isMutedRef.current = false;
+        setIsMuted(false);
+      }
+      scheduleAutoListen(180);
     } catch (_) {}
   };
 
@@ -234,7 +304,7 @@ export default function CallScreen({ socket, onEndCall, callerName = 'Idris', re
     setIsListening(false);
 
     if (!said) {
-      setStatus('Didn\'t catch that — tap mic to speak');
+      scheduleAutoListen(350);
       return;
     }
 
@@ -247,14 +317,15 @@ export default function CallScreen({ socket, onEndCall, callerName = 'Idris', re
     }
 
     isProcessing.current = true;
-    setStatus('Thinking via NVIDIA AI...');
+    setStatus('Thinking via NVIDIA AI…');
     socket.emit('voice_text', { text: said });
 
     if (replyTimeoutRef.current) clearTimeout(replyTimeoutRef.current);
     replyTimeoutRef.current = setTimeout(() => {
-      if (isProcessing.current) {
+      if (isProcessing.current && isMountedRef.current) {
         isProcessing.current = false;
-        setStatus('Timed out — tap mic to try again');
+        setStatus('Response timed out — listening again…');
+        scheduleAutoListen(400);
       }
     }, 15000);
   };
@@ -262,8 +333,9 @@ export default function CallScreen({ socket, onEndCall, callerName = 'Idris', re
   const handleEndCall = async () => {
     try {
       if (replyTimeoutRef.current) clearTimeout(replyTimeoutRef.current);
+      if (listenRetryRef.current) clearTimeout(listenRetryRef.current);
       if (callState === 'active') {
-        try { await Voice.stop(); } catch (e) {}
+        try { await Voice.cancel(); } catch (e) {}
         try { await Voice.destroy(); } catch (e) {}
         Tts.stop();
       }
@@ -281,11 +353,13 @@ export default function CallScreen({ socket, onEndCall, callerName = 'Idris', re
 
   const ringColor = callState === 'incoming'
     ? '#7C5CFF'
-    : isListening
-      ? '#10B981'
-      : isSpeaking
-        ? '#F59E0B'
-        : '#7C5CFF';
+    : isMuted
+      ? '#64748B'
+      : isListening
+        ? '#10B981'
+        : isSpeaking
+          ? '#F59E0B'
+          : '#7C5CFF';
 
   return (
     <SafeAreaView style={s.container}>
@@ -296,19 +370,14 @@ export default function CallScreen({ socket, onEndCall, callerName = 'Idris', re
         <View style={s.topBadge}>
           <View style={[s.liveDot, { backgroundColor: ringColor }]} />
           <Text style={s.topBadgeText}>
-            {callState === 'incoming' ? 'LUNA PRIORITY CALL' : `NVIDIA AI • ${formatTimer(elapsedSec)}`}
+            {callState === 'incoming' ? 'LUNA PRIORITY CALL' : `LIVE VOICE • ${formatTimer(elapsedSec)}`}
           </Text>
         </View>
 
         {callState === 'active' && (
-          <TouchableOpacity
-            style={[s.autoListenPill, autoListen && s.autoListenPillOn]}
-            onPress={() => setAutoListen(prev => !prev)}
-          >
-            <Text style={[s.autoListenText, autoListen && { color: '#34D399' }]}>
-              {autoListen ? 'Auto-Mic ON' : 'Auto-Mic OFF'}
-            </Text>
-          </TouchableOpacity>
+          <View style={s.handsFreeBadge}>
+            <Text style={s.handsFreeText}>NVIDIA AI</Text>
+          </View>
         )}
       </View>
 
@@ -324,10 +393,10 @@ export default function CallScreen({ socket, onEndCall, callerName = 'Idris', re
 
         <Text style={s.name}>Luna AI</Text>
         <Text style={s.callerLabel}>
-          {callState === 'incoming' ? `Regarding: ${callerName}` : `Speaking with Idris`}
+          {callState === 'incoming' ? `Regarding: ${callerName}` : `Hands-Free Call • Idris`}
         </Text>
 
-        {reason ? (
+        {reason && reason !== 'Voice Assistant Check' ? (
           <View style={s.reasonPill}>
             <Text style={s.reasonText} numberOfLines={2}>{reason.replace(/sufiyan/gi, 'Idris')}</Text>
           </View>
@@ -356,7 +425,7 @@ export default function CallScreen({ socket, onEndCall, callerName = 'Idris', re
                   item.sender === 'idris' ? s.turnIdris : s.turnLuna,
                 ]}
               >
-                <Text style={s.turnLabel}>{item.sender === 'idris' ? 'YOU' : 'LUNA'}</Text>
+                <Text style={s.turnLabel}>{item.sender === 'idris' ? 'IDRIS' : 'LUNA'}</Text>
                 <Text style={s.turnText}>{item.text}</Text>
               </View>
             ))}
@@ -384,23 +453,25 @@ export default function CallScreen({ socket, onEndCall, callerName = 'Idris', re
         </View>
       ) : (
         <View style={s.activeCallActions}>
-          {isSpeaking ? (
-            <TouchableOpacity style={[s.speakBtn, s.interruptBtn]} onPress={interruptAndSpeak} activeOpacity={0.85}>
-              <Text style={s.speakBtnText}>🔊 Tap to Interrupt & Speak</Text>
-            </TouchableOpacity>
-          ) : isListening ? (
-            <TouchableOpacity style={[s.speakBtn, s.speakBtnActive]} onPress={stopListening} activeOpacity={0.85}>
-              <Text style={s.speakBtnText}>🎙️ Listening… Tap to Send</Text>
-            </TouchableOpacity>
-          ) : (
-            <TouchableOpacity style={s.speakBtn} onPress={startListening} activeOpacity={0.85}>
-              <Text style={s.speakBtnText}>🎤 Tap to Speak</Text>
+          {isSpeaking && (
+            <TouchableOpacity style={s.interruptBtn} onPress={interruptLuna} activeOpacity={0.85}>
+              <Text style={s.speakBtnText}>🔊 Interrupt Luna & Speak</Text>
             </TouchableOpacity>
           )}
 
-          <TouchableOpacity style={s.endBtn} onPress={handleEndCall} activeOpacity={0.85}>
-            <Text style={s.endBtnText}>End Call</Text>
-          </TouchableOpacity>
+          <View style={s.callControlsRow}>
+            <TouchableOpacity
+              style={[s.muteBtn, isMuted && s.muteBtnMuted]}
+              onPress={toggleMute}
+              activeOpacity={0.85}
+            >
+              <Text style={s.muteBtnText}>{isMuted ? '🔇 Unmute Mic' : isListening ? '🎙️ Mic Live' : '🎤 Mic On'}</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity style={s.endBtn} onPress={handleEndCall} activeOpacity={0.85}>
+              <Text style={s.endBtnText}>📵 End Call</Text>
+            </TouchableOpacity>
+          </View>
         </View>
       )}
     </SafeAreaView>
@@ -434,49 +505,45 @@ const s = StyleSheet.create({
   },
   liveDot: { width: 8, height: 8, borderRadius: 4, marginRight: 7 },
   topBadgeText: { color: '#94A3B8', fontSize: 11, fontWeight: '700', letterSpacing: 0.9 },
-  autoListenPill: {
-    backgroundColor: '#101426',
+  handsFreeBadge: {
+    backgroundColor: 'rgba(124, 92, 255, 0.14)',
     borderWidth: 1,
-    borderColor: '#1D2340',
+    borderColor: 'rgba(124, 92, 255, 0.35)',
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 16,
   },
-  autoListenPillOn: {
-    backgroundColor: 'rgba(16, 185, 129, 0.12)',
-    borderColor: 'rgba(16, 185, 129, 0.4)',
-  },
-  autoListenText: { color: '#64748B', fontSize: 11, fontWeight: '700' },
+  handsFreeText: { color: '#A78BFA', fontSize: 11, fontWeight: '800' },
 
   headerSection: { alignItems: 'center', width: '100%', marginTop: 6 },
   outerHalo: {
-    width: 136,
-    height: 136,
-    borderRadius: 68,
+    width: 132,
+    height: 132,
+    borderRadius: 66,
     borderWidth: 2,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 14,
+    marginBottom: 12,
   },
   avatarRing: {
-    width: 112,
-    height: 112,
-    borderRadius: 56,
+    width: 108,
+    height: 108,
+    borderRadius: 54,
     borderWidth: 3,
     alignItems: 'center',
     justifyContent: 'center',
   },
   avatar: {
-    width: 96,
-    height: 96,
-    borderRadius: 48,
+    width: 92,
+    height: 92,
+    borderRadius: 46,
     backgroundColor: '#141933',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  avatarText: { fontSize: 42 },
+  avatarText: { fontSize: 40 },
   name: { color: '#F8FAFC', fontSize: 24, fontWeight: '800', letterSpacing: 0.3, marginBottom: 2 },
-  callerLabel: { color: '#94A3B8', fontSize: 13, fontWeight: '500', marginBottom: 10 },
+  callerLabel: { color: '#94A3B8', fontSize: 13, fontWeight: '500', marginBottom: 8 },
   reasonPill: {
     backgroundColor: '#101426',
     borderWidth: 1,
@@ -484,7 +551,7 @@ const s = StyleSheet.create({
     borderRadius: 12,
     paddingHorizontal: 14,
     paddingVertical: 8,
-    marginBottom: 10,
+    marginBottom: 8,
     maxWidth: '92%',
   },
   reasonText: { color: '#CBD5E1', fontSize: 12, textAlign: 'center', lineHeight: 17 },
@@ -547,24 +614,39 @@ const s = StyleSheet.create({
   callBtnText: { color: '#FFF', fontSize: 16, fontWeight: '700' },
 
   activeCallActions: { alignItems: 'center', width: '100%', gap: 10 },
-  speakBtn: {
-    backgroundColor: '#7C5CFF',
-    paddingVertical: 16,
+  interruptBtn: {
+    backgroundColor: '#F59E0B',
+    paddingVertical: 14,
     borderRadius: 16,
     width: '100%',
     alignItems: 'center',
   },
-  speakBtnActive: { backgroundColor: '#10B981' },
-  interruptBtn: { backgroundColor: '#F59E0B' },
   speakBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
-  endBtn: {
-    backgroundColor: 'rgba(239, 68, 68, 0.15)',
-    borderWidth: 1,
-    borderColor: 'rgba(239, 68, 68, 0.4)',
-    paddingVertical: 13,
-    borderRadius: 16,
+  callControlsRow: {
+    flexDirection: 'row',
     width: '100%',
+    gap: 12,
+  },
+  muteBtn: {
+    flex: 1,
+    backgroundColor: 'rgba(16, 185, 129, 0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(16, 185, 129, 0.45)',
+    paddingVertical: 15,
+    borderRadius: 16,
     alignItems: 'center',
   },
-  endBtnText: { color: '#FCA5A5', fontSize: 14, fontWeight: '700' },
+  muteBtnMuted: {
+    backgroundColor: '#161B33',
+    borderColor: '#232B4D',
+  },
+  muteBtnText: { color: '#F8FAFC', fontSize: 14, fontWeight: '800' },
+  endBtn: {
+    flex: 1,
+    backgroundColor: '#EF4444',
+    paddingVertical: 15,
+    borderRadius: 16,
+    alignItems: 'center',
+  },
+  endBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
 });
