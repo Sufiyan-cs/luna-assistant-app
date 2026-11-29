@@ -147,9 +147,7 @@ function LunaApp() {
   // Settings
   const [backendUrl, setBackendUrl] = useState('');
   const [nvidiaApiKey, setNvidiaApiKey] = useState('');
-  const [groqApiKey, setGroqApiKey] = useState('');
   const [showNvidiaKey, setShowNvidiaKey] = useState(false);
-  const [showGroqKey, setShowGroqKey] = useState(false);
   const [systemPrompt, setSystemPrompt] = useState(DEFAULT_PROMPT);
   const [excludedNumbers, setExcludedNumbers] = useState('');
   const [relationships, setRelationships] = useState('');
@@ -169,7 +167,6 @@ function LunaApp() {
   // Ref holding latest settings so socket callbacks never use stale state closures
   const latestConfigRef = useRef({
     nvidiaApiKey: '',
-    groqApiKey: '',
     systemPrompt: DEFAULT_PROMPT,
     excludedNumbers: '',
     relationships: '',
@@ -179,13 +176,12 @@ function LunaApp() {
   useEffect(() => {
     latestConfigRef.current = {
       nvidiaApiKey,
-      groqApiKey,
       systemPrompt,
       excludedNumbers,
       relationships,
       isPaused,
     };
-  }, [nvidiaApiKey, groqApiKey, systemPrompt, excludedNumbers, relationships, isPaused]);
+  }, [nvidiaApiKey, systemPrompt, excludedNumbers, relationships, isPaused]);
 
   const addLog = (msg: string) => {
     const entry = `[${new Date().toLocaleTimeString()}] ${msg}`;
@@ -233,7 +229,6 @@ function LunaApp() {
       try {
         const url = (await AsyncStorage.getItem('backendUrl')) || '';
         const key = (await AsyncStorage.getItem('nvidiaApiKey')) || '';
-        const groqKey = (await AsyncStorage.getItem('groqApiKey')) || '';
         const storedPrompt = await AsyncStorage.getItem('systemPrompt');
         const excluded = (await AsyncStorage.getItem('excludedNumbers')) || '';
         const rels = (await AsyncStorage.getItem('relationships')) || '';
@@ -252,7 +247,6 @@ function LunaApp() {
 
         latestConfigRef.current = {
           nvidiaApiKey: key,
-          groqApiKey: groqKey,
           systemPrompt: finalPrompt,
           excludedNumbers: excluded,
           relationships: rels,
@@ -260,7 +254,6 @@ function LunaApp() {
         };
 
         if (key) setNvidiaApiKey(key);
-        if (groqKey) setGroqApiKey(groqKey);
         setSystemPrompt(finalPrompt);
         if (excluded) setExcludedNumbers(excluded);
         if (rels) setRelationships(rels);
@@ -298,7 +291,6 @@ function LunaApp() {
   const sendConfig = (
     socket: Socket | null,
     key: string,
-    groqKey: string,
     prompt: string,
     excluded: string,
     rels: string,
@@ -308,7 +300,6 @@ function LunaApp() {
     const excludeArr = excluded.split(',').map(n => n.replace(/\D/g, '')).filter(n => n);
     socket.emit('config', {
       nvidiaApiKey: key,
-      groqApiKey: groqKey,
       systemPrompt: prompt.replace(/sufiyan/gi, 'Idris'),
       excludedNumbers: excludeArr,
       isPaused: pausedState !== undefined ? pausedState : latestConfigRef.current.isPaused,
@@ -350,7 +341,7 @@ function LunaApp() {
     socket.on('backend_ready', () => {
       addLog('Backend is ready.');
       const cfg = latestConfigRef.current;
-      sendConfig(socket, cfg.nvidiaApiKey, cfg.groqApiKey, cfg.systemPrompt, cfg.excludedNumbers, cfg.relationships, cfg.isPaused);
+      sendConfig(socket, cfg.nvidiaApiKey, cfg.systemPrompt, cfg.excludedNumbers, cfg.relationships, cfg.isPaused);
       socket.emit('get_contacts');
     });
 
@@ -412,7 +403,6 @@ function LunaApp() {
       }
       await AsyncStorage.setItem('backendUrl', backendUrl.trim());
       await AsyncStorage.setItem('nvidiaApiKey', nvidiaApiKey.trim());
-      await AsyncStorage.setItem('groqApiKey', groqApiKey.trim());
       await AsyncStorage.setItem('systemPrompt', cleanedPrompt);
       await AsyncStorage.setItem('excludedNumbers', excludedNumbers);
       await AsyncStorage.setItem('relationships', relationships);
@@ -420,7 +410,6 @@ function LunaApp() {
 
       latestConfigRef.current = {
         nvidiaApiKey: nvidiaApiKey.trim(),
-        groqApiKey: groqApiKey.trim(),
         systemPrompt: cleanedPrompt,
         excludedNumbers,
         relationships,
@@ -428,7 +417,7 @@ function LunaApp() {
       };
 
       connectToServer(backendUrl.trim());
-      sendConfig(socketRef, nvidiaApiKey.trim(), groqApiKey.trim(), cleanedPrompt, excludedNumbers, relationships, isPaused);
+      sendConfig(socketRef, nvidiaApiKey.trim(), cleanedPrompt, excludedNumbers, relationships, isPaused);
 
       setSaveBanner('Settings saved & synced');
       setTimeout(() => setSaveBanner(''), 3000);
@@ -442,7 +431,7 @@ function LunaApp() {
       addLog('Cannot start: Not connected to backend.');
       return;
     }
-    sendConfig(socketRef, nvidiaApiKey, groqApiKey, systemPrompt, excludedNumbers, relationships, isPaused);
+    sendConfig(socketRef, nvidiaApiKey, systemPrompt, excludedNumbers, relationships, isPaused);
     addLog('Requesting bot start...');
     socketRef.emit('start');
   };
@@ -666,7 +655,7 @@ function LunaApp() {
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={s.voiceTitle}>Call Luna</Text>
-                <Text style={s.voiceSub}>Test live voice interaction & microphone</Text>
+                <Text style={s.voiceSub}>Live voice assistant powered by NVIDIA AI</Text>
               </View>
               <Text style={s.chevron}>›</Text>
             </TouchableOpacity>
@@ -902,6 +891,7 @@ function LunaApp() {
               />
 
               <Text style={s.label}>NVIDIA API Key</Text>
+              <Text style={s.labelHint}>Powers WhatsApp replies, chat, and live voice calls</Text>
               <View style={s.secretRow}>
                 <TextInput
                   style={[s.input, { flex: 1, marginBottom: 0 }]}
@@ -914,22 +904,6 @@ function LunaApp() {
                 />
                 <TouchableOpacity style={s.eyeBtn} onPress={() => setShowNvidiaKey(!showNvidiaKey)}>
                   <Text style={s.eyeBtnText}>{showNvidiaKey ? 'Hide' : 'Show'}</Text>
-                </TouchableOpacity>
-              </View>
-
-              <Text style={s.label}>Groq API Key (Voice Calls)</Text>
-              <View style={s.secretRow}>
-                <TextInput
-                  style={[s.input, { flex: 1, marginBottom: 0 }]}
-                  value={groqApiKey}
-                  onChangeText={setGroqApiKey}
-                  placeholder="gsk_..."
-                  placeholderTextColor={C.textMuted}
-                  secureTextEntry={!showGroqKey}
-                  autoCapitalize="none"
-                />
-                <TouchableOpacity style={s.eyeBtn} onPress={() => setShowGroqKey(!showGroqKey)}>
-                  <Text style={s.eyeBtnText}>{showGroqKey ? 'Hide' : 'Show'}</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -1123,7 +1097,7 @@ function LunaApp() {
                 onPress={() => {
                   setContactsModalVisible(false);
                   setContactSearch('');
-                  sendConfig(socketRef, nvidiaApiKey, groqApiKey, systemPrompt, excludedNumbers, relationships, isPaused);
+                  sendConfig(socketRef, nvidiaApiKey, systemPrompt, excludedNumbers, relationships, isPaused);
                 }}
               >
                 <Text style={s.saveBtnText}>Done ({excludedList.length} Excluded)</Text>

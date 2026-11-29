@@ -408,9 +408,75 @@ async function connectToWhatsApp() {
     }
 }
 
+// Shared context builder for direct chat & live voice calls
+function buildAssistantContext() {
+    const recentActivity = activityLog.slice(-20).map(a => `[${a.time}] ${a.contact}: ${a.summary} (${a.action})`).join('\n');
+    const activityBlock = activityLog.length > 0
+        ? `\n\nHere is the REAL activity log of messages that actually came in today. ONLY reference these — NEVER invent messages or contacts:\n---\n${recentActivity}\n---`
+        : `\n\nNo messages have been received yet today. If Idris asks about messages, tell him honestly that no messages have come in yet.`;
+
+    const relsList = Object.entries(config.relationships).map(([num, label]) => `${num} = ${label}`).join(', ');
+    const savedList = Object.entries(savedContacts)
+        .filter(([jid, name]) => name && jid.endsWith('@s.whatsapp.net'))
+        .slice(0, 40)
+        .map(([jid, name]) => `${jid.split('@')[0].split(':')[0]} = ${name}`)
+        .join(', ');
+
+    const relsBlock = relsList ? `\nIdris's labeled relationships: ${relsList}` : '';
+    const contactsBlock = savedList ? `\nIdris's saved WhatsApp contacts: ${savedList}` : '';
+
+    return { activityBlock, relsBlock, contactsBlock };
+}
+
+// Parse and execute [SEND]{"to":"...","text":"..."}[/SEND] tags in Luna's reply
+async function executeSendTags(reply, voiceMode = false) {
+    let cleaned = reply;
+    let sendMatch = cleaned.match(/\[SEND\]\s*(\{.*?\})\s*\[\/SEND\]/s);
+    if (!sendMatch) sendMatch = cleaned.match(/\[\s*SEND\s*\]\s*(\{.*?\})\s*\[\s*\/\s*SEND\s*\]/s);
+    if (!sendMatch) sendMatch = cleaned.match(/\{"to"\s*:\s*"(\d+)"\s*,\s*"text"\s*:\s*"(.*?)"\}/s);
+
+    if (!sendMatch) return cleaned;
+
+    const stripTags = (txt) => txt
+        .replace(/\[?\s*SEND\s*\]?\s*\{.*?\}\s*\[?\s*\/?\s*SEND\s*\]?/gs, '')
+        .replace(/\{"to"\s*:\s*".*?"\s*,\s*"text"\s*:\s*".*?"\}/gs, '')
+        .trim();
+
+    if (!sock) {
+        cleaned = stripTags(cleaned);
+        return cleaned + (voiceMode
+            ? ' By the way, WhatsApp is disconnected right now so I could not send that message.'
+            : '\n\n⚠️ I am not connected to WhatsApp right now! Please go to the Dashboard and press "Start Bot" first.');
+    }
+
+    try {
+        const sendCmd = sendMatch[2] !== undefined
+            ? { to: sendMatch[1], text: sendMatch[2] }
+            : JSON.parse(sendMatch[1]);
+        const targetJid = sendCmd.to.replace(/\D/g, '') + '@s.whatsapp.net';
+        await sock.sendMessage(targetJid, { text: sendCmd.text });
+        log(`✅ Message sent to ${sendCmd.to}: "${sendCmd.text.substring(0, 50)}"`);
+        cleaned = stripTags(cleaned);
+        if (!cleaned) {
+            cleaned = voiceMode
+                ? `Done, I sent your message to ${sendCmd.to}.`
+                : `Done! I've sent "${sendCmd.text}" to ${sendCmd.to}. ✅`;
+        }
+        return cleaned;
+    } catch (sendErr) {
+        log('Send message error: ' + sendErr.message);
+        cleaned = stripTags(cleaned);
+        return cleaned + (voiceMode
+            ? ' Sorry, I had trouble sending that WhatsApp message.'
+            : '\n\n⚠️ Sorry, I couldn\'t send that message. Make sure the bot is connected to WhatsApp first.');
+    }
+}
+
 // ─── Socket.IO Event Handlers ──────────────────────────────────────────
 io.on('connection', (socket) => {
     console.log(`Client connected: ${socket.id}`);
+    let voiceCallHistory = [];
+    let voiceCallMeta = { callerName: 'Idris', reason: '' };
 
     socket.emit('backend_ready');
 
@@ -483,28 +549,20 @@ io.on('connection', (socket) => {
     // Chat with Luna directly from the app
     socket.on('luna_chat', async (data) => {
         if (!openai) {
-            socket.emit('luna_reply', { text: 'Please set your NVIDIA API key in Settings first.' });
+            socket.emit('luna_reply', { text: 'Please set your NVIDIA API key in Config first.' });
             return;
         }
 
         const userMessage = data.message || '';
         if (!userMessage.trim()) return;
 
-        // Build a real-data summary for Luna
-        const recentActivity = activityLog.slice(-20).map(a => `[${a.time}] ${a.contact}: ${a.summary} (${a.action})`).join('\n');
-        const activityBlock = activityLog.length > 0 
-            ? `\n\nHere is the REAL activity log of messages that actually came in today. ONLY reference these — NEVER invent messages or contacts:\n---\n${recentActivity}\n---` 
-            : `\n\nNo messages have been received yet today. If Idris asks about messages, tell him honestly that no messages have come in yet.`;
+        const { activityBlock, relsBlock, contactsBlock } = buildAssistantContext();
 
-        // Build relationships context
-        const relsList = Object.entries(config.relationships).map(([num, label]) => `${num} = ${label}`).join(', ');
-        const relsBlock = relsList ? `\nIdris's contacts: ${relsList}` : '';
-
-        // Reset direct chat each time to inject fresh activity data
+        // Reset direct chat system prompt each time to inject fresh activity data
         chatHistories['_luna_direct'] = [{
             role: 'system',
             content: `You are Luna, Idris's personal AI assistant. Idris himself is talking to you directly through the app.
-He is your boss. Be warm, helpful, and speak naturally.${relsBlock}
+He is your boss. Be warm, helpful, and speak naturally.${relsBlock}${contactsBlock}
 
 CRITICAL RULES:
 - You MUST ONLY reference REAL data from the activity log below.
@@ -520,13 +578,12 @@ To send a message, put this EXACT tag at the very end of your response:
 
 Rules for sending:
 - The "to" number must be digits only with country code, no spaces, no plus sign. Example: 919876543210
-- Use the relationships list to resolve names to numbers (e.g. "message Dad" → look up Dad's number).
+- Use the relationships and saved contacts lists to resolve names to numbers (e.g. "message Dad" → look up Dad's number).
 - If you don't know the number, ask for it. Do NOT guess.
 - Do NOT ask "should I send this?" or "would you like me to confirm?" — just send it immediately.
 - After the [SEND] tag, the system will send it automatically. Just say something like "Done, sent!"${activityBlock}`
         }];
 
-        // Re-add previous messages from this session
         if (chatMessagesRef.length > 0) {
             chatHistories['_luna_direct'] = chatHistories['_luna_direct'].concat(chatMessagesRef.slice(-20));
         }
@@ -543,51 +600,12 @@ Rules for sending:
                 messages: chatHistories['_luna_direct'],
                 temperature: 0.5,
                 max_tokens: 1024,
+                chat_template_kwargs: { enable_thinking: false },
             });
 
             let reply = (completion.choices?.[0]?.message?.content || '').trim();
-
-            // Robust parsing: try multiple patterns to catch LLM formatting variations
-            let sendCmd = null;
-            
-            // Pattern 1: Exact [SEND]...[/SEND]
-            let sendMatch = reply.match(/\[SEND\]\s*(\{.*?\})\s*\[\/SEND\]/s);
-            // Pattern 2: [SEND] with spaces
-            if (!sendMatch) sendMatch = reply.match(/\[\s*SEND\s*\]\s*(\{.*?\})\s*\[\s*\/\s*SEND\s*\]/s);
-            // Pattern 3: Just look for {"to":..., "text":...} anywhere
-            if (!sendMatch) sendMatch = reply.match(/\{"to"\s*:\s*"(\d+)"\s*,\s*"text"\s*:\s*"(.*?)"\}/s);
-
-            if (sendMatch) {
-                if (!sock) {
-                    // Bot isn't started yet! Strip the tags and warn.
-                    reply = reply.replace(/\[?\s*SEND\s*\]?\s*\{.*?\}\s*\[?\s*\/?\s*SEND\s*\]?/gs, '').trim();
-                    reply = reply.replace(/\{"to"\s*:\s*".*?"\s*,\s*"text"\s*:\s*".*?"\}/gs, '').trim();
-                    reply += '\n\n⚠️ I am not connected to WhatsApp right now! Please go to the Dashboard and press "Start Bot" first.';
-                } else {
-                    try {
-                        // If pattern 3 matched (no JSON group), build it
-                        if (sendMatch[2] !== undefined) {
-                            sendCmd = { to: sendMatch[1], text: sendMatch[2] };
-                        } else {
-                            sendCmd = JSON.parse(sendMatch[1]);
-                        }
-                        
-                        const targetJid = sendCmd.to + '@s.whatsapp.net';
-                        await sock.sendMessage(targetJid, { text: sendCmd.text });
-                        log(`✅ Message sent to ${sendCmd.to}: "${sendCmd.text.substring(0, 50)}"`);
-                        
-                        // Strip ALL send-related blocks from the visible reply
-                        reply = reply.replace(/\[?\s*SEND\s*\]?\s*\{.*?\}\s*\[?\s*\/?\s*SEND\s*\]?/gs, '').trim();
-                        reply = reply.replace(/\{"to"\s*:\s*".*?"\s*,\s*"text"\s*:\s*".*?"\}/gs, '').trim();
-                        if (!reply) reply = `Done! I've sent "${sendCmd.text}" to ${sendCmd.to}. ✅`;
-                    } catch (sendErr) {
-                        log('Send message error: ' + sendErr.message);
-                        reply = reply.replace(/\[?\s*SEND\s*\]?\s*\{.*?\}\s*\[?\s*\/?\s*SEND\s*\]?/gs, '').trim();
-                        reply = reply.replace(/\{"to"\s*:\s*".*?"\s*,\s*"text"\s*:\s*".*?"\}/gs, '').trim();
-                        reply += '\n\n⚠️ Sorry, I couldn\'t send that message. Make sure the bot is connected to WhatsApp first.';
-                    }
-                }
-            }
+            reply = await executeSendTags(reply, false);
+            reply = reply.replace(/sufiyan/gi, 'Idris');
 
             chatHistories['_luna_direct'].push({ role: 'assistant', content: reply });
             chatMessagesRef.push({ role: 'user', content: userMessage });
@@ -601,55 +619,81 @@ Rules for sending:
         }
     });
 
-    // Handle Voice Calls from App
+    // Initialize context for a live voice call
+    socket.on('voice_start', (data) => {
+        voiceCallHistory = [];
+        voiceCallMeta = {
+            callerName: (data && data.callerName) ? String(data.callerName) : 'Idris',
+            reason: (data && data.reason) ? String(data.reason) : '',
+        };
+        log(`[Voice] Call started (${voiceCallMeta.callerName}${voiceCallMeta.reason ? ' - ' + voiceCallMeta.reason : ''})`);
+    });
+
+    // Handle Live Voice Calls from App (NVIDIA API only, low-latency, full context + memory)
     socket.on('voice_text', async (data) => {
-        const userText = data.text || '';
+        const userText = (data && data.text) ? String(data.text) : '';
         if (!userText.trim()) return;
 
         log(`[Voice] Idris said: ${userText}`);
 
         try {
-            const GROQ_KEY = config.groqApiKey;
-            let replyText = '';
-
-            if (GROQ_KEY) {
-                const llamaRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-                    method: 'POST',
-                    headers: { 'Authorization': `Bearer ${GROQ_KEY}`, 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        model: 'llama-3.3-70b-versatile',
-                        messages: [
-                            { role: 'system', content: `You are Luna, Idris's personal AI assistant on a live voice call. Keep replies very short, natural, and conversational — 1 or 2 sentences max. Do NOT use emojis or special characters. Speak like a calm, helpful assistant. Idris's contacts: ${Object.entries(config.relationships).map(([n,l]) => `${n}=${l}`).join(', ')}` },
-                            { role: 'user', content: userText }
-                        ],
-                        max_tokens: 120,
-                        temperature: 0.6,
-                    })
-                });
-                if (!llamaRes.ok) throw new Error(await llamaRes.text());
-                const llamaData = await llamaRes.json();
-                replyText = llamaData.choices[0].message.content;
-            } else if (openai) {
-                const completion = await openai.chat.completions.create({
-                    model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
-                    messages: [
-                        { role: 'system', content: 'You are Luna on a live voice call. Reply in 1-2 short, natural sentences. No emojis.' },
-                        { role: 'user', content: userText }
-                    ],
-                    max_tokens: 120,
-                    temperature: 0.6,
-                });
-                replyText = (completion.choices?.[0]?.message?.content || '').trim();
-            } else {
-                replyText = 'Please set an API key in Settings first.';
+            if (!openai) {
+                socket.emit('voice_reply', { text: 'Please set your NVIDIA API key in Config first.' });
+                return;
             }
 
+            const { activityBlock, relsBlock, contactsBlock } = buildAssistantContext();
+            const callContext = voiceCallMeta.reason
+                ? `\nCurrent call reason: Regarding "${voiceCallMeta.callerName}" — ${voiceCallMeta.reason}.`
+                : '';
+
+            const systemMsg = {
+                role: 'system',
+                content: `You are Luna, Idris's smart personal AI assistant on a live phone call with Idris himself.
+Be natural, warm, sharp, and concise — 1 to 3 short spoken sentences max.
+NEVER use emojis, bullet points, asterisks, or markdown because your words are spoken aloud via text-to-speech.
+NEVER mention the name Sufiyan — the owner's name is Idris.${callContext}${relsBlock}${contactsBlock}
+
+CRITICAL RULES:
+- Reference ONLY real messages from today's activity log below. Never invent messages or contacts.
+- You CAN send WhatsApp messages on Idris's behalf during this call! When Idris tells you to message or reply to someone, send it IMMEDIATELY using this exact tag at the very end of your response:
+[SEND]{"to":"919876543210","text":"the message"}[/SEND]
+- Use digits only with country code for "to". Look up numbers from relationships or saved contacts. If you don't know the number, ask Idris for it.${activityBlock}`
+            };
+
+            voiceCallHistory.push({ role: 'user', content: userText });
+            if (voiceCallHistory.length > 14) {
+                voiceCallHistory = voiceCallHistory.slice(-14);
+            }
+
+            const completion = await openai.chat.completions.create({
+                model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+                messages: [systemMsg, ...voiceCallHistory],
+                max_tokens: 220,
+                temperature: 0.5,
+                chat_template_kwargs: { enable_thinking: false },
+            });
+
+            let replyText = (completion.choices?.[0]?.message?.content || '').trim();
+            replyText = await executeSendTags(replyText, true);
+
+            // Clean any markdown/emojis so TTS speaks smoothly
+            replyText = replyText
+                .replace(/[*_`#]/g, '')
+                .replace(/sufiyan/gi, 'Idris')
+                .trim();
+
+            if (!replyText) {
+                replyText = 'I caught that, Idris. Could you say it one more time?';
+            }
+
+            voiceCallHistory.push({ role: 'assistant', content: replyText });
             log(`[Voice] Luna replied: ${replyText}`);
             socket.emit('voice_reply', { text: replyText });
 
         } catch (e) {
             log('Voice processing error: ' + e.message);
-            socket.emit('voice_reply', { text: 'Sorry, I had trouble with that. Please try again.' });
+            socket.emit('voice_reply', { text: 'Sorry Idris, I had trouble reaching the NVIDIA server. Please try again.' });
         }
     });
 
