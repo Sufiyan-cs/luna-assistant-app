@@ -11,9 +11,8 @@ import {
   KeyboardAvoidingView,
   Platform,
   FlatList,
-  Animated,
   Modal,
-  Switch
+  Switch,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import QRCode from 'react-native-qrcode-svg';
@@ -23,7 +22,7 @@ import CallScreen from './CallScreen';
 
 // ---- Types ----
 export interface Activity {
-  type: 'reply' | 'ignore' | 'voice' | 'system';
+  type: 'reply' | 'ignore' | 'voice' | 'call' | 'system';
   priority?: 'Low' | 'Medium' | 'High';
   title: string;
   message: string;
@@ -43,8 +42,8 @@ interface ChatMessage {
 // ---- Error Boundary ----
 interface ErrorBoundaryState { hasError: boolean; error: string; errorInfo: string; }
 
-class ErrorBoundary extends Component<{children: ReactNode}, ErrorBoundaryState> {
-  constructor(props: {children: ReactNode}) {
+class ErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryState> {
+  constructor(props: { children: ReactNode }) {
     super(props);
     this.state = { hasError: false, error: '', errorInfo: '' };
   }
@@ -57,11 +56,11 @@ class ErrorBoundary extends Component<{children: ReactNode}, ErrorBoundaryState>
   render() {
     if (this.state.hasError) {
       return (
-        <SafeAreaView style={{ flex: 1, backgroundColor: '#0d0d0d', padding: 20 }}>
-          <Text style={{ color: '#ff4444', fontSize: 20, fontWeight: 'bold', marginBottom: 10 }}>⚠ App Crashed</Text>
+        <SafeAreaView style={{ flex: 1, backgroundColor: '#070913', padding: 20 }}>
+          <Text style={{ color: '#EF4444', fontSize: 20, fontWeight: 'bold', marginBottom: 10 }}>⚠ App Crashed</Text>
           <ScrollView>
-            <Text selectable style={{ color: '#ff8888', fontSize: 14, fontFamily: 'monospace' }}>{this.state.error}</Text>
-            <Text selectable style={{ color: '#ffaaaa', fontSize: 12, fontFamily: 'monospace', marginTop: 10 }}>{this.state.errorInfo}</Text>
+            <Text selectable style={{ color: '#FCA5A5', fontSize: 14, fontFamily: 'monospace' }}>{this.state.error}</Text>
+            <Text selectable style={{ color: '#FECACA', fontSize: 12, fontFamily: 'monospace', marginTop: 10 }}>{this.state.errorInfo}</Text>
           </ScrollView>
         </SafeAreaView>
       );
@@ -72,20 +71,24 @@ class ErrorBoundary extends Component<{children: ReactNode}, ErrorBoundaryState>
 
 // ---- Theme Colors ----
 const C = {
-  bg: '#0a0e1a',
-  card: '#141828',
-  cardBorder: '#1e2440',
-  accent: '#6c5ce7',
-  accentLight: '#a29bfe',
-  green: '#00b894',
-  greenDark: '#00a381',
-  red: '#e17055',
-  orange: '#fdcb6e',
-  text: '#f0f0f5',
-  textDim: '#8a8ea8',
-  textMuted: '#50546e',
-  inputBg: '#1a1f35',
-  inputBorder: '#2a3050',
+  bg: '#070913',
+  surface: '#101426',
+  surfaceElevated: '#161B33',
+  border: '#1E2544',
+  accent: '#7C5CFF',
+  accentLight: '#A78BFA',
+  accentSoft: 'rgba(124, 92, 255, 0.14)',
+  green: '#10B981',
+  greenSoft: 'rgba(16, 185, 129, 0.14)',
+  red: '#EF4444',
+  redSoft: 'rgba(239, 68, 68, 0.14)',
+  orange: '#F59E0B',
+  orangeSoft: 'rgba(245, 158, 11, 0.14)',
+  text: '#F8FAFC',
+  textDim: '#94A3B8',
+  textMuted: '#64748B',
+  inputBg: '#0B0F1E',
+  inputBorder: '#232B4D',
 };
 
 const DEFAULT_PROMPT = `You are Luna, the personal and highly capable WhatsApp assistant to Idris.
@@ -109,49 +112,80 @@ KEY RULES:
 
 let socketRef: Socket | null = null;
 
-// ---- Tab Icon Components ----
-const TabIcon = ({ name, active }: { name: string; active: boolean }) => {
-  const icons: Record<string, string> = {
-    dashboard: '🏠',
-    inbox: '📥',
-    chat: '💬',
-    settings: '⚙️',
-    logs: '📋',
-  };
-  return <Text style={{ fontSize: 16, marginBottom: 2 }}>{icons[name] || '📄'}</Text>;
-};
+const TABS = [
+  { key: 'dashboard', label: 'Home', icon: '🏠' },
+  { key: 'inbox', label: 'Inbox', icon: '📥' },
+  { key: 'chat', label: 'Chat', icon: '💬' },
+  { key: 'settings', label: 'Config', icon: '⚙️' },
+  { key: 'logs', label: 'Logs', icon: '📋' },
+] as const;
+
+const CHAT_SUGGESTIONS = [
+  'Summarize today\'s messages',
+  'Any urgent alerts?',
+  'Who messaged me last?',
+];
 
 function LunaApp() {
-  const [activeTab, setActiveTab] = useState('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'inbox' | 'chat' | 'settings' | 'logs'>('dashboard');
   const [status, setStatus] = useState('Disconnected');
   const [logs, setLogs] = useState<string[]>([]);
   const [qrCode, setQrCode] = useState('');
   const [activities, setActivities] = useState<Activity[]>([]);
+  const [inboxFilter, setInboxFilter] = useState<'all' | 'reply' | 'high' | 'ignore'>('all');
   const [isPaused, setIsPaused] = useState(false);
 
   // Chat with Luna
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [isLunaTyping, setIsLunaTyping] = useState(false);
-  
+
   // Voice Call
   const [isCalling, setIsCalling] = useState(false);
   const [callData, setCallData] = useState({ name: '', reason: '' });
+
+  // Settings
   const [backendUrl, setBackendUrl] = useState('');
   const [nvidiaApiKey, setNvidiaApiKey] = useState('');
   const [groqApiKey, setGroqApiKey] = useState('');
+  const [showNvidiaKey, setShowNvidiaKey] = useState(false);
+  const [showGroqKey, setShowGroqKey] = useState(false);
   const [systemPrompt, setSystemPrompt] = useState(DEFAULT_PROMPT);
   const [excludedNumbers, setExcludedNumbers] = useState('');
   const [relationships, setRelationships] = useState('');
-  const [contacts, setContacts] = useState<{[jid: string]: string}>({});
+  const [saveBanner, setSaveBanner] = useState('');
+
+  // Contacts Modal
+  const [contacts, setContacts] = useState<{ [jid: string]: string }>({});
   const [isContactsModalVisible, setContactsModalVisible] = useState(false);
   const [contactSearch, setContactSearch] = useState('');
-  
+
   const scrollViewRef = useRef<ScrollView>(null);
   const chatScrollRef = useRef<ScrollView>(null);
   const logsRef = useRef<string[]>([]);
   const activitiesRef = useRef<Activity[]>([]);
   const chatMessagesRef = useRef<ChatMessage[]>([]);
+
+  // Ref holding latest settings so socket callbacks never use stale state closures
+  const latestConfigRef = useRef({
+    nvidiaApiKey: '',
+    groqApiKey: '',
+    systemPrompt: DEFAULT_PROMPT,
+    excludedNumbers: '',
+    relationships: '',
+    isPaused: false,
+  });
+
+  useEffect(() => {
+    latestConfigRef.current = {
+      nvidiaApiKey,
+      groqApiKey,
+      systemPrompt,
+      excludedNumbers,
+      relationships,
+      isPaused,
+    };
+  }, [nvidiaApiKey, groqApiKey, systemPrompt, excludedNumbers, relationships, isPaused]);
 
   const addLog = (msg: string) => {
     const entry = `[${new Date().toLocaleTimeString()}] ${msg}`;
@@ -194,34 +228,55 @@ function LunaApp() {
 
   useEffect(() => {
     addLog('Luna App started.');
-    
+
     const loadSettings = async () => {
       try {
-        const url = await AsyncStorage.getItem('backendUrl');
-        const key = await AsyncStorage.getItem('nvidiaApiKey');
-        const groqKey = await AsyncStorage.getItem('groqApiKey');
-        const prompt = await AsyncStorage.getItem('systemPrompt');
-        const excluded = await AsyncStorage.getItem('excludedNumbers');
-        const rels = await AsyncStorage.getItem('relationships');
-        
+        const url = (await AsyncStorage.getItem('backendUrl')) || '';
+        const key = (await AsyncStorage.getItem('nvidiaApiKey')) || '';
+        const groqKey = (await AsyncStorage.getItem('groqApiKey')) || '';
+        const storedPrompt = await AsyncStorage.getItem('systemPrompt');
+        const excluded = (await AsyncStorage.getItem('excludedNumbers')) || '';
+        const rels = (await AsyncStorage.getItem('relationships')) || '';
+
+        // Migrate any legacy saved prompt still referencing Sufiyan -> Idris
+        let finalPrompt = DEFAULT_PROMPT;
+        if (storedPrompt) {
+          if (/sufiyan/i.test(storedPrompt)) {
+            finalPrompt = storedPrompt.replace(/sufiyan/gi, 'Idris');
+            await AsyncStorage.setItem('systemPrompt', finalPrompt);
+            addLog('Updated saved system prompt owner name to Idris.');
+          } else {
+            finalPrompt = storedPrompt;
+          }
+        }
+
+        latestConfigRef.current = {
+          nvidiaApiKey: key,
+          groqApiKey: groqKey,
+          systemPrompt: finalPrompt,
+          excludedNumbers: excluded,
+          relationships: rels,
+          isPaused: false,
+        };
+
+        if (key) setNvidiaApiKey(key);
+        if (groqKey) setGroqApiKey(groqKey);
+        setSystemPrompt(finalPrompt);
+        if (excluded) setExcludedNumbers(excluded);
+        if (rels) setRelationships(rels);
+
         if (url) {
           setBackendUrl(url);
           connectToServer(url);
         } else {
-          addLog('Please enter your Backend URL in Settings.');
+          addLog('Please enter your Backend URL in Config.');
           setStatus('Requires Setup');
         }
-        
-        if (key) setNvidiaApiKey(key);
-        if (groqKey) setGroqApiKey(groqKey);
-        if (prompt) setSystemPrompt(prompt);
-        if (excluded) setExcludedNumbers(excluded);
-        if (rels) setRelationships(rels);
-      } catch(e) {
+      } catch (e) {
         addLog('Could not load settings.');
       }
     };
-    
+
     loadSettings();
 
     return () => {
@@ -240,25 +295,46 @@ function LunaApp() {
     return map;
   };
 
+  const sendConfig = (
+    socket: Socket | null,
+    key: string,
+    groqKey: string,
+    prompt: string,
+    excluded: string,
+    rels: string,
+    pausedState?: boolean,
+  ) => {
+    if (!socket || !socket.connected) return;
+    const excludeArr = excluded.split(',').map(n => n.replace(/\D/g, '')).filter(n => n);
+    socket.emit('config', {
+      nvidiaApiKey: key,
+      groqApiKey: groqKey,
+      systemPrompt: prompt.replace(/sufiyan/gi, 'Idris'),
+      excludedNumbers: excludeArr,
+      isPaused: pausedState !== undefined ? pausedState : latestConfigRef.current.isPaused,
+      relationships: parseRelationships(rels),
+    });
+  };
+
   const connectToServer = (url: string) => {
     if (socketRef) {
       socketRef.disconnect();
     }
-    
+
     if (!url) return;
 
     addLog(`Connecting to ${url}...`);
     setStatus('Connecting...');
-    
+
     const socket = io(url, {
       transports: ['websocket'],
     });
-    
+
     socketRef = socket;
 
     socket.on('connect', () => {
       addLog('Connected to backend!');
-      setStatus('Connected ✅');
+      setStatus('Connected');
     });
 
     socket.on('disconnect', () => {
@@ -273,7 +349,8 @@ function LunaApp() {
 
     socket.on('backend_ready', () => {
       addLog('Backend is ready.');
-      sendConfig(socket, nvidiaApiKey, groqApiKey, systemPrompt, excludedNumbers, relationships);
+      const cfg = latestConfigRef.current;
+      sendConfig(socket, cfg.nvidiaApiKey, cfg.groqApiKey, cfg.systemPrompt, cfg.excludedNumbers, cfg.relationships, cfg.isPaused);
       socket.emit('get_contacts');
     });
 
@@ -292,7 +369,7 @@ function LunaApp() {
 
     socket.on('status', (botStatus) => {
       if (botStatus === 'connected') {
-        setStatus('Luna Online 🟢');
+        setStatus('Luna Online');
         setQrCode('');
       } else if (botStatus === 'disconnected') {
         setStatus('Bot Disconnected');
@@ -327,31 +404,34 @@ function LunaApp() {
     });
   };
 
-  const sendConfig = (socket: Socket | null, key: string, groqKey: string, prompt: string, excluded: string, rels: string) => {
-    if (!socket || !socket.connected) return;
-    const excludeArr = excluded.split(',').map(n => n.replace(/\D/g, '')).filter(n => n);
-    socket.emit('config', {
-      nvidiaApiKey: key,
-      groqApiKey: groqKey,
-      systemPrompt: prompt,
-      excludedNumbers: excludeArr,
-      isPaused,
-      relationships: parseRelationships(rels),
-    });
-  };
-
   const saveSettings = async () => {
     try {
-      await AsyncStorage.setItem('backendUrl', backendUrl);
-      await AsyncStorage.setItem('nvidiaApiKey', nvidiaApiKey);
-      await AsyncStorage.setItem('groqApiKey', groqApiKey);
-      await AsyncStorage.setItem('systemPrompt', systemPrompt);
+      const cleanedPrompt = systemPrompt.replace(/sufiyan/gi, 'Idris');
+      if (cleanedPrompt !== systemPrompt) {
+        setSystemPrompt(cleanedPrompt);
+      }
+      await AsyncStorage.setItem('backendUrl', backendUrl.trim());
+      await AsyncStorage.setItem('nvidiaApiKey', nvidiaApiKey.trim());
+      await AsyncStorage.setItem('groqApiKey', groqApiKey.trim());
+      await AsyncStorage.setItem('systemPrompt', cleanedPrompt);
       await AsyncStorage.setItem('excludedNumbers', excludedNumbers);
       await AsyncStorage.setItem('relationships', relationships);
       addLog('Settings saved.');
-      
-      connectToServer(backendUrl);
-      sendConfig(socketRef, nvidiaApiKey, groqApiKey, systemPrompt, excludedNumbers, relationships);
+
+      latestConfigRef.current = {
+        nvidiaApiKey: nvidiaApiKey.trim(),
+        groqApiKey: groqApiKey.trim(),
+        systemPrompt: cleanedPrompt,
+        excludedNumbers,
+        relationships,
+        isPaused,
+      };
+
+      connectToServer(backendUrl.trim());
+      sendConfig(socketRef, nvidiaApiKey.trim(), groqApiKey.trim(), cleanedPrompt, excludedNumbers, relationships, isPaused);
+
+      setSaveBanner('Settings saved & synced');
+      setTimeout(() => setSaveBanner(''), 3000);
     } catch (e: any) {
       addLog('Save failed: ' + e.message);
     }
@@ -362,7 +442,7 @@ function LunaApp() {
       addLog('Cannot start: Not connected to backend.');
       return;
     }
-    sendConfig(socketRef, nvidiaApiKey, groqApiKey, systemPrompt, excludedNumbers, relationships);
+    sendConfig(socketRef, nvidiaApiKey, groqApiKey, systemPrompt, excludedNumbers, relationships, isPaused);
     addLog('Requesting bot start...');
     socketRef.emit('start');
   };
@@ -373,12 +453,14 @@ function LunaApp() {
     socketRef.emit('logout');
   };
 
-  const sendChatMessage = () => {
-    if (!chatInput.trim()) return;
+  const sendChatMessage = (overrideText?: string) => {
+    const textToSend = (overrideText !== undefined ? overrideText : chatInput).trim();
+    if (!textToSend) return;
+
     if (!socketRef || !socketRef.connected) {
       addChatMessage({
         id: Date.now().toString(),
-        text: 'Not connected to server. Please check Settings.',
+        text: 'Not connected to server. Please check Config.',
         sender: 'luna',
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       });
@@ -387,28 +469,49 @@ function LunaApp() {
 
     addChatMessage({
       id: Date.now().toString(),
-      text: chatInput,
+      text: textToSend,
       sender: 'user',
       time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     });
 
     setIsLunaTyping(true);
-    socketRef.emit('luna_chat', { message: chatInput });
-    setChatInput('');
+    socketRef.emit('luna_chat', { message: textToSend });
+    if (overrideText === undefined) setChatInput('');
   };
 
   const getStatusColor = () => {
-    if (status.includes('Online') || status.includes('✅') || status.includes('🟢')) return C.green;
+    if (status.includes('Online') || status === 'Connected') return C.green;
     if (status.includes('Error') || status.includes('Disconnected') || status.includes('Logged Out')) return C.red;
-    if (status.includes('Connecting') || status.includes('QR')) return C.orange;
+    if (status.includes('Connecting') || status.includes('QR') || status.includes('Setup')) return C.orange;
     return C.textDim;
   };
+
+  const getLogColor = (line: string) => {
+    const lower = line.toLowerCase();
+    if (lower.includes('error') || lower.includes('disconnected') || lower.includes('failed')) return '#FCA5A5';
+    if (lower.includes('online') || lower.includes('replied') || lower.includes('saved') || lower.includes('connected to backend')) return '#34D399';
+    if (lower.includes('[debug]')) return '#94A3B8';
+    return '#A7F3D0';
+  };
+
+  const repliedCount = activities.filter(a => a.type === 'reply').length;
+  const ignoredCount = activities.filter(a => a.type === 'ignore').length;
+  const urgentCount = activities.filter(a => a.priority === 'High').length;
+  const excludedList = excludedNumbers.split(',').map(n => n.replace(/\D/g, '')).filter(Boolean);
+  const syncedContactCount = Object.keys(contacts).length;
+
+  const filteredActivities = activities.filter(act => {
+    if (inboxFilter === 'reply') return act.type === 'reply';
+    if (inboxFilter === 'high') return act.priority === 'High';
+    if (inboxFilter === 'ignore') return act.type === 'ignore';
+    return true;
+  });
 
   if (isCalling) {
     return (
       <CallScreen
         socket={socketRef}
-        callerName={callData.name}
+        callerName={callData.name || 'Idris'}
         reason={callData.reason}
         onEndCall={() => setIsCalling(false)}
       />
@@ -418,138 +521,270 @@ function LunaApp() {
   return (
     <SafeAreaView style={s.container}>
       <StatusBar barStyle="light-content" backgroundColor={C.bg} />
-      
-      {/* Header */}
-      <View style={s.header}>
-        <Text style={s.headerTitle}>Luna</Text>
-        <View style={s.statusBadge}>
-          <View style={[s.statusDot, { backgroundColor: getStatusColor() }]} />
-          <Text style={[s.statusText, { color: getStatusColor() }]}>{status}</Text>
-        </View>
-      </View>
 
-      {/* Tabs */}
-      <View style={s.tabs}>
-        {['dashboard', 'inbox', 'chat', 'settings', 'logs'].map(tab => (
-          <TouchableOpacity
-            key={tab}
-            style={[s.tab, activeTab === tab && s.activeTab]}
-            onPress={() => setActiveTab(tab)}
-          >
-            <TabIcon name={tab} active={activeTab === tab} />
-            <Text style={[s.tabText, activeTab === tab && s.activeTabText]}>
-              {tab.charAt(0).toUpperCase() + tab.slice(1)}
-            </Text>
-          </TouchableOpacity>
-        ))}
+      {/* Top App Bar */}
+      <View style={s.header}>
+        <View style={s.headerLeft}>
+          <View style={s.brandAvatar}>
+            <Text style={s.brandEmoji}>🌙</Text>
+          </View>
+          <View>
+            <Text style={s.headerTitle}>Luna</Text>
+            <Text style={s.headerSubtitle}>Idris's WhatsApp Assistant</Text>
+          </View>
+        </View>
+
+        <View style={[s.statusBadge, { backgroundColor: getStatusColor() + '1A', borderColor: getStatusColor() + '4D' }]}>
+          <View style={[s.statusDot, { backgroundColor: getStatusColor() }]} />
+          <Text style={[s.statusText, { color: getStatusColor() }]} numberOfLines={1}>
+            {isPaused && status.includes('Online') ? 'Paused' : status}
+          </Text>
+        </View>
       </View>
 
       <KeyboardAvoidingView style={s.content} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
 
         {/* ====== DASHBOARD ====== */}
         {activeTab === 'dashboard' && (
-          <ScrollView style={s.scrollPad} contentContainerStyle={{ paddingBottom: 30 }}>
+          <ScrollView style={s.scrollPad} contentContainerStyle={{ paddingBottom: 28 }} showsVerticalScrollIndicator={false}>
             {qrCode ? (
               <View style={s.qrCard}>
+                <View style={s.qrHeaderBadge}>
+                  <Text style={s.qrHeaderBadgeText}>LINK WHATSAPP</Text>
+                </View>
                 <Text style={s.qrTitle}>Scan QR Code</Text>
-                <Text style={s.qrSubtitle}>Open WhatsApp → Linked Devices → Scan</Text>
+                <Text style={s.qrSubtitle}>WhatsApp → Settings → Linked Devices → Link a Device</Text>
                 <View style={s.qrWrapper}>
-                  <QRCode value={qrCode} size={220} backgroundColor="#fff" color="#000" />
+                  <QRCode value={qrCode} size={215} backgroundColor="#fff" color="#000" />
                 </View>
               </View>
             ) : (
               <>
-                {/* Status Card */}
-                <View style={s.statusCard}>
-                  <Text style={s.cardEmoji}>🌙</Text>
-                  <Text style={s.cardTitle}>Luna Assistant</Text>
-                  <Text style={s.cardSubtitle}>Your AI-powered WhatsApp manager</Text>
-                  <View style={[s.statusPill, { backgroundColor: getStatusColor() + '22', borderColor: getStatusColor() }]}>
-                    <Text style={[s.statusPillText, { color: getStatusColor() }]}>{status}</Text>
+                {/* Hero Card */}
+                <View style={s.heroCard}>
+                  <View style={s.heroTopRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={s.heroEyebrow}>ASSISTANT STATUS</Text>
+                      <Text style={s.heroTitle}>
+                        {status.includes('Online')
+                          ? (isPaused ? 'Luna is Paused' : 'Luna is Active')
+                          : status}
+                      </Text>
+                      <Text style={s.heroSubtitle}>
+                        Managing WhatsApp replies & alerts for Idris
+                      </Text>
+                    </View>
+                    <View style={[s.heroIconBox, { backgroundColor: getStatusColor() + '1A', borderColor: getStatusColor() + '44' }]}>
+                      <Text style={{ fontSize: 28 }}>{status.includes('Online') ? (isPaused ? '⏸️' : '✨') : '📡'}</Text>
+                    </View>
+                  </View>
+
+                  <View style={s.divider} />
+
+                  {/* Inline Pause Switch */}
+                  <View style={s.pauseRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={s.pauseTitle}>{isPaused ? 'Auto-Reply Paused' : 'Auto-Reply Enabled'}</Text>
+                      <Text style={s.pauseDesc}>
+                        {isPaused ? 'Incoming messages are logged only' : 'Luna responds to contacts automatically'}
+                      </Text>
+                    </View>
+                    <Switch
+                      value={!isPaused}
+                      onValueChange={(active) => {
+                        const paused = !active;
+                        setIsPaused(paused);
+                        socketRef?.emit(paused ? 'pause_bot' : 'resume_bot');
+                      }}
+                      trackColor={{ false: '#273052', true: C.green + '77' }}
+                      thumbColor={!isPaused ? C.green : C.textDim}
+                    />
                   </View>
                 </View>
 
                 {/* Quick Stats */}
                 <View style={s.statsRow}>
-                  <View style={s.statCard}>
-                    <Text style={s.statNumber}>{activities.filter(a => a.type === 'reply').length}</Text>
+                  <TouchableOpacity
+                    style={s.statCard}
+                    activeOpacity={0.8}
+                    onPress={() => { setInboxFilter('reply'); setActiveTab('inbox'); }}
+                  >
+                    <Text style={[s.statNumber, { color: C.green }]}>{repliedCount}</Text>
                     <Text style={s.statLabel}>Replied</Text>
-                  </View>
-                  <View style={s.statCard}>
-                    <Text style={s.statNumber}>{activities.filter(a => a.type === 'ignore').length}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={s.statCard}
+                    activeOpacity={0.8}
+                    onPress={() => { setInboxFilter('ignore'); setActiveTab('inbox'); }}
+                  >
+                    <Text style={[s.statNumber, { color: C.accentLight }]}>{ignoredCount}</Text>
                     <Text style={s.statLabel}>Ignored</Text>
-                  </View>
-                  <View style={s.statCard}>
-                    <Text style={[s.statNumber, { color: C.red }]}>{activities.filter(a => a.priority === 'High').length}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={s.statCard}
+                    activeOpacity={0.8}
+                    onPress={() => { setInboxFilter('high'); setActiveTab('inbox'); }}
+                  >
+                    <Text style={[s.statNumber, { color: C.red }]}>{urgentCount}</Text>
                     <Text style={s.statLabel}>Urgent</Text>
-                  </View>
+                  </TouchableOpacity>
                 </View>
-
-                {/* Pause Toggle */}
-                <TouchableOpacity
-                  style={[s.pauseBtn, isPaused && s.pauseBtnActive]}
-                  onPress={() => {
-                    const newState = !isPaused;
-                    setIsPaused(newState);
-                    socketRef?.emit(newState ? 'pause_bot' : 'resume_bot');
-                  }}
-                >
-                  <Text style={s.pauseBtnIcon}>{isPaused ? '▶️' : '⏸️'}</Text>
-                  <Text style={s.pauseBtnText}>{isPaused ? 'Resume Luna' : 'Pause Luna'}</Text>
-                </TouchableOpacity>
               </>
             )}
 
-            {/* Action Buttons */}
+            {/* Session Controls */}
+            <Text style={s.groupLabel}>CONTROLS</Text>
             <View style={s.actionRow}>
-              <TouchableOpacity style={s.startBtn} onPress={startBot}>
-                <Text style={s.btnIcon}>🚀</Text>
-                <Text style={s.btnLabel}>Start Bot</Text>
+              <TouchableOpacity style={s.primaryActionBtn} onPress={startBot} activeOpacity={0.85}>
+                <Text style={s.actionEmoji}>🚀</Text>
+                <View>
+                  <Text style={s.actionTitle}>Start / Sync</Text>
+                  <Text style={s.actionSub}>Connect WhatsApp</Text>
+                </View>
               </TouchableOpacity>
-              <TouchableOpacity style={s.logoutBtn} onPress={stopBot}>
-                <Text style={s.btnIcon}>🔌</Text>
-                <Text style={s.btnLabel}>Logout</Text>
+
+              <TouchableOpacity style={s.dangerActionBtn} onPress={stopBot} activeOpacity={0.85}>
+                <Text style={s.actionEmoji}>🔌</Text>
+                <View>
+                  <Text style={[s.actionTitle, { color: '#FCA5A5' }]}>Logout</Text>
+                  <Text style={s.actionSub}>Unlink device</Text>
+                </View>
               </TouchableOpacity>
             </View>
 
-            {/* Call Luna Button */}
-            <TouchableOpacity style={[s.startBtn, { backgroundColor: C.accent, marginTop: 15 }]} onPress={() => {
-              setCallData({ name: 'Me (Test)', reason: 'Manual Test Call' });
-              setIsCalling(true);
-            }}>
-              <Text style={s.btnLabel}>📞 Call Luna</Text>
+            {/* Voice Call Card */}
+            <TouchableOpacity
+              style={s.voiceCard}
+              activeOpacity={0.85}
+              onPress={() => {
+                setCallData({ name: 'Idris (Test)', reason: 'Voice Assistant Check' });
+                setIsCalling(true);
+              }}
+            >
+              <View style={s.voiceIconWrap}>
+                <Text style={{ fontSize: 22 }}>📞</Text>
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={s.voiceTitle}>Call Luna</Text>
+                <Text style={s.voiceSub}>Test live voice interaction & microphone</Text>
+              </View>
+              <Text style={s.chevron}>›</Text>
             </TouchableOpacity>
+
+            {/* Recent Activity Snapshot */}
+            {activities.length > 0 && (
+              <View style={{ marginTop: 20 }}>
+                <View style={s.sectionHeaderRow}>
+                  <Text style={s.groupLabel}>RECENT ACTIVITY</Text>
+                  <TouchableOpacity onPress={() => setActiveTab('inbox')}>
+                    <Text style={s.linkText}>View all →</Text>
+                  </TouchableOpacity>
+                </View>
+                {activities.slice(0, 2).map((act, i) => (
+                  <View key={i} style={s.miniActivityCard}>
+                    <View style={s.miniDotWrap}>
+                      <View style={[s.miniDot, {
+                        backgroundColor: act.priority === 'High' ? C.red : act.type === 'ignore' ? C.textMuted : C.green,
+                      }]} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={s.miniTitle} numberOfLines={1}>{act.title}</Text>
+                      <Text style={s.miniSub} numberOfLines={1}>{act.message}</Text>
+                    </View>
+                    <Text style={s.miniTime}>{act.time}</Text>
+                  </View>
+                ))}
+              </View>
+            )}
           </ScrollView>
         )}
 
         {/* ====== INBOX ====== */}
         {activeTab === 'inbox' && (
-          <ScrollView style={s.scrollPad} contentContainerStyle={{ paddingBottom: 20 }}>
-            <Text style={s.sectionTitle}>Activity Feed</Text>
-            {activities.length === 0 ? (
+          <ScrollView style={s.scrollPad} contentContainerStyle={{ paddingBottom: 24 }} showsVerticalScrollIndicator={false}>
+            <View style={s.sectionHeaderRow}>
+              <Text style={s.sectionTitle}>Activity Feed</Text>
+              {activities.length > 0 && (
+                <TouchableOpacity
+                  style={s.clearChip}
+                  onPress={() => {
+                    activitiesRef.current = [];
+                    setActivities([]);
+                  }}
+                >
+                  <Text style={s.clearChipText}>Clear</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+
+            {/* Filter Chips */}
+            <View style={s.filterRow}>
+              {[
+                { key: 'all', label: `All (${activities.length})` },
+                { key: 'reply', label: `Replied (${repliedCount})` },
+                { key: 'high', label: `Urgent (${urgentCount})` },
+                { key: 'ignore', label: `Ignored (${ignoredCount})` },
+              ].map(f => {
+                const active = inboxFilter === f.key;
+                return (
+                  <TouchableOpacity
+                    key={f.key}
+                    style={[s.filterChip, active && s.filterChipActive]}
+                    onPress={() => setInboxFilter(f.key as any)}
+                  >
+                    <Text style={[s.filterChipText, active && s.filterChipTextActive]}>{f.label}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            {filteredActivities.length === 0 ? (
               <View style={s.emptyState}>
-                <Text style={s.emptyEmoji}>📭</Text>
-                <Text style={s.emptyText}>No activity yet</Text>
-                <Text style={s.emptySubtext}>Luna's actions will appear here</Text>
+                <View style={s.emptyIconCircle}>
+                  <Text style={{ fontSize: 32 }}>📭</Text>
+                </View>
+                <Text style={s.emptyText}>No activity to show</Text>
+                <Text style={s.emptySubtext}>Luna's replies and alerts will appear here</Text>
               </View>
             ) : (
-              activities.map((act, i) => (
-                <View key={i} style={[s.activityCard, {
-                  borderLeftColor: act.priority === 'High' ? C.red : act.type === 'voice' ? C.orange : act.type === 'ignore' ? C.textMuted : C.green,
-                }]}>
-                  <View style={s.activityHeader}>
-                    <Text style={s.activityTitle}>{act.title}</Text>
-                    <Text style={s.activityTime}>{act.time}</Text>
-                  </View>
-                  <Text style={s.activityMessage}>{act.message}</Text>
-                  {act.replyText ? (
-                    <View style={s.replyPreview}>
-                      <Text style={s.replyLabel}>Luna replied:</Text>
-                      <Text style={s.replyText}>"{act.replyText}"</Text>
+              filteredActivities.map((act, i) => {
+                const accentCol = act.priority === 'High'
+                  ? C.red
+                  : act.type === 'voice'
+                    ? C.orange
+                    : act.type === 'ignore'
+                      ? C.textMuted
+                      : C.green;
+                const initial = (act.contact || act.title || '?').replace(/[^a-zA-Z0-9]/g, '').charAt(0).toUpperCase() || '?';
+
+                return (
+                  <View key={i} style={[s.activityCard, { borderLeftColor: accentCol }]}>
+                    <View style={s.activityHeader}>
+                      <View style={[s.avatarSmall, { backgroundColor: accentCol + '22' }]}>
+                        <Text style={[s.avatarSmallText, { color: accentCol }]}>{initial}</Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={s.activityTitle} numberOfLines={1}>{act.title}</Text>
+                        <Text style={s.activityTime}>{act.time}</Text>
+                      </View>
+                      {act.priority ? (
+                        <View style={[s.priorityPill, { backgroundColor: accentCol + '1F' }]}>
+                          <Text style={[s.priorityPillText, { color: accentCol }]}>{act.priority.toUpperCase()}</Text>
+                        </View>
+                      ) : null}
                     </View>
-                  ) : null}
-                </View>
-              ))
+
+                    <Text style={s.activityMessage}>{act.message}</Text>
+
+                    {act.replyText ? (
+                      <View style={s.replyPreview}>
+                        <Text style={s.replyLabel}>LUNA REPLIED</Text>
+                        <Text style={s.replyText}>{act.replyText}</Text>
+                      </View>
+                    ) : null}
+                  </View>
+                );
+              })
             )}
           </ScrollView>
         )}
@@ -560,45 +795,80 @@ function LunaApp() {
             <ScrollView
               style={s.chatMessages}
               ref={chatScrollRef}
-              contentContainerStyle={{ paddingVertical: 15, paddingHorizontal: 15 }}
+              contentContainerStyle={{ paddingVertical: 16, paddingHorizontal: 16, flexGrow: 1 }}
               onContentSizeChange={() => chatScrollRef.current?.scrollToEnd({ animated: true })}
             >
               {chatMessages.length === 0 && (
                 <View style={s.chatEmpty}>
-                  <Text style={s.chatEmptyEmoji}>💬</Text>
-                  <Text style={s.chatEmptyTitle}>Chat with Luna</Text>
-                  <Text style={s.chatEmptyText}>Ask her to summarize messages, set reminders, or just talk!</Text>
+                  <View style={s.chatHeroCircle}>
+                    <Text style={{ fontSize: 36 }}>🌙</Text>
+                  </View>
+                  <Text style={s.chatEmptyTitle}>Ask Luna Anything</Text>
+                  <Text style={s.chatEmptyText}>
+                    Get message summaries, check urgent alerts, or ask her to message someone for you.
+                  </Text>
+                  <View style={s.suggestionsWrap}>
+                    {CHAT_SUGGESTIONS.map((q, idx) => (
+                      <TouchableOpacity key={idx} style={s.suggestionChip} onPress={() => sendChatMessage(q)}>
+                        <Text style={s.suggestionText}>{q}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
                 </View>
               )}
+
               {chatMessages.map((msg) => (
                 <View
                   key={msg.id}
                   style={[
-                    s.chatBubble,
-                    msg.sender === 'user' ? s.chatBubbleUser : s.chatBubbleLuna,
+                    s.chatRow,
+                    msg.sender === 'user' ? s.chatRowUser : s.chatRowLuna,
                   ]}
                 >
-                  <Text style={[s.chatBubbleText, msg.sender === 'user' && s.chatBubbleTextUser]}>{msg.text}</Text>
-                  <Text style={[s.chatBubbleTime, msg.sender === 'user' && s.chatBubbleTimeUser]}>{msg.time}</Text>
+                  {msg.sender === 'luna' && (
+                    <View style={s.lunaMsgBadge}>
+                      <Text style={{ fontSize: 13 }}>🌙</Text>
+                    </View>
+                  )}
+                  <View
+                    style={[
+                      s.chatBubble,
+                      msg.sender === 'user' ? s.chatBubbleUser : s.chatBubbleLuna,
+                    ]}
+                  >
+                    <Text style={[s.chatBubbleText, msg.sender === 'user' && s.chatBubbleTextUser]}>{msg.text}</Text>
+                    <Text style={[s.chatBubbleTime, msg.sender === 'user' && s.chatBubbleTimeUser]}>{msg.time}</Text>
+                  </View>
                 </View>
               ))}
+
               {isLunaTyping && (
-                <View style={[s.chatBubble, s.chatBubbleLuna]}>
-                  <Text style={s.chatBubbleText}>Luna is typing...</Text>
+                <View style={[s.chatRow, s.chatRowLuna]}>
+                  <View style={s.lunaMsgBadge}>
+                    <Text style={{ fontSize: 13 }}>🌙</Text>
+                  </View>
+                  <View style={[s.chatBubble, s.chatBubbleLuna]}>
+                    <Text style={[s.chatBubbleText, { color: C.textDim, fontStyle: 'italic' }]}>Luna is thinking…</Text>
+                  </View>
                 </View>
               )}
             </ScrollView>
+
             <View style={s.chatInputRow}>
               <TextInput
                 style={s.chatInput}
                 value={chatInput}
                 onChangeText={setChatInput}
-                placeholder="Message Luna..."
+                placeholder="Ask Luna to summarize or message someone..."
                 placeholderTextColor={C.textMuted}
-                onSubmitEditing={sendChatMessage}
+                onSubmitEditing={() => sendChatMessage()}
                 returnKeyType="send"
               />
-              <TouchableOpacity style={s.chatSendBtn} onPress={sendChatMessage}>
+              <TouchableOpacity
+                style={[s.chatSendBtn, !chatInput.trim() && { opacity: 0.45 }]}
+                onPress={() => sendChatMessage()}
+                disabled={!chatInput.trim()}
+              >
                 <Text style={s.chatSendText}>➤</Text>
               </TouchableOpacity>
             </View>
@@ -607,69 +877,202 @@ function LunaApp() {
 
         {/* ====== SETTINGS ====== */}
         {activeTab === 'settings' && (
-          <ScrollView style={s.scrollPad} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 40 }}>
+          <ScrollView style={s.scrollPad} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 40 }} showsVerticalScrollIndicator={false}>
             <Text style={s.sectionTitle}>Configuration</Text>
 
-            <Text style={s.label}>Backend Server URL</Text>
-            <TextInput style={s.input} value={backendUrl} onChangeText={setBackendUrl} placeholder="https://your-app.onrender.com" placeholderTextColor={C.textMuted} autoCapitalize="none" autoCorrect={false} />
-            
-            <Text style={s.label}>NVIDIA API Key</Text>
-            <TextInput style={s.input} value={nvidiaApiKey} onChangeText={setNvidiaApiKey} placeholder="nvapi-..." placeholderTextColor={C.textMuted} secureTextEntry autoCapitalize="none" />
+            {saveBanner ? (
+              <View style={s.toastBanner}>
+                <Text style={s.toastBannerText}>✓ {saveBanner}</Text>
+              </View>
+            ) : null}
 
-            <Text style={s.label}>Groq API Key (For Voice Calls)</Text>
-            <TextInput style={s.input} value={groqApiKey} onChangeText={setGroqApiKey} placeholder="gsk_..." placeholderTextColor={C.textMuted} secureTextEntry autoCapitalize="none" />
+            {/* Section 1: Connection & API Keys */}
+            <View style={s.settingsCard}>
+              <Text style={s.settingsCardTitle}>SERVER & AI KEYS</Text>
 
-            <Text style={s.label}>Relationships</Text>
-            <Text style={s.labelHint}>Format: number=label, separated by commas</Text>
-            <TextInput style={s.input} value={relationships} onChangeText={setRelationships} placeholder="919876543210=Dad, 918765432109=Girlfriend" placeholderTextColor={C.textMuted} autoCapitalize="none" />
-            
-            <Text style={s.label}>Excluded Contacts</Text>
-            <Text style={s.labelHint}>Numbers to never reply to (comma separated)</Text>
-            <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 15 }}>
-              <TextInput style={[s.input, { flex: 1, marginBottom: 0 }]} value={excludedNumbers} onChangeText={setExcludedNumbers} placeholder="919876543210, 918765432109" placeholderTextColor={C.textMuted} keyboardType="phone-pad" />
-              <TouchableOpacity style={s.contactsBtn} onPress={() => {
-                if (socketRef) socketRef.emit('get_contacts');
-                setContactsModalVisible(true);
-              }}>
-                <Text style={s.contactsBtnText}>👥 Select</Text>
-              </TouchableOpacity>
+              <Text style={s.label}>Backend Server URL</Text>
+              <TextInput
+                style={s.input}
+                value={backendUrl}
+                onChangeText={setBackendUrl}
+                placeholder="https://luna-assistant-app.onrender.com"
+                placeholderTextColor={C.textMuted}
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+
+              <Text style={s.label}>NVIDIA API Key</Text>
+              <View style={s.secretRow}>
+                <TextInput
+                  style={[s.input, { flex: 1, marginBottom: 0 }]}
+                  value={nvidiaApiKey}
+                  onChangeText={setNvidiaApiKey}
+                  placeholder="nvapi-..."
+                  placeholderTextColor={C.textMuted}
+                  secureTextEntry={!showNvidiaKey}
+                  autoCapitalize="none"
+                />
+                <TouchableOpacity style={s.eyeBtn} onPress={() => setShowNvidiaKey(!showNvidiaKey)}>
+                  <Text style={s.eyeBtnText}>{showNvidiaKey ? 'Hide' : 'Show'}</Text>
+                </TouchableOpacity>
+              </View>
+
+              <Text style={s.label}>Groq API Key (Voice Calls)</Text>
+              <View style={s.secretRow}>
+                <TextInput
+                  style={[s.input, { flex: 1, marginBottom: 0 }]}
+                  value={groqApiKey}
+                  onChangeText={setGroqApiKey}
+                  placeholder="gsk_..."
+                  placeholderTextColor={C.textMuted}
+                  secureTextEntry={!showGroqKey}
+                  autoCapitalize="none"
+                />
+                <TouchableOpacity style={s.eyeBtn} onPress={() => setShowGroqKey(!showGroqKey)}>
+                  <Text style={s.eyeBtnText}>{showGroqKey ? 'Hide' : 'Show'}</Text>
+                </TouchableOpacity>
+              </View>
             </View>
-            
-            <Text style={s.label}>System Prompt</Text>
-            <Text style={s.labelHint}>Luna's personality and behavior rules</Text>
-            <TextInput style={s.textArea} value={systemPrompt} onChangeText={setSystemPrompt} multiline textAlignVertical="top" placeholderTextColor={C.textMuted} />
-            
-            <TouchableOpacity style={s.saveBtn} onPress={saveSettings}>
-              <Text style={s.saveBtnText}>💾  Save Settings</Text>
+
+            {/* Section 2: Contacts & Rules */}
+            <View style={s.settingsCard}>
+              <Text style={s.settingsCardTitle}>CONTACTS & EXCLUSIONS</Text>
+
+              <Text style={s.label}>Relationships</Text>
+              <Text style={s.labelHint}>Format: number=label, separated by commas</Text>
+              <TextInput
+                style={s.input}
+                value={relationships}
+                onChangeText={setRelationships}
+                placeholder="919876543210=Dad, 918765432109=Girlfriend"
+                placeholderTextColor={C.textMuted}
+                autoCapitalize="none"
+              />
+
+              <Text style={s.label}>Excluded Contacts</Text>
+              <Text style={s.labelHint}>
+                {excludedList.length} excluded · {syncedContactCount} synced contacts available
+              </Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <TextInput
+                  style={[s.input, { flex: 1, marginBottom: 0 }]}
+                  value={excludedNumbers}
+                  onChangeText={setExcludedNumbers}
+                  placeholder="919876543210, 918765432109"
+                  placeholderTextColor={C.textMuted}
+                  keyboardType="phone-pad"
+                />
+                <TouchableOpacity
+                  style={s.contactsBtn}
+                  onPress={() => {
+                    if (socketRef) socketRef.emit('get_contacts');
+                    setContactsModalVisible(true);
+                  }}
+                >
+                  <Text style={s.contactsBtnText}>👥 Select</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            {/* Section 3: System Prompt */}
+            <View style={s.settingsCard}>
+              <View style={s.promptHeaderRow}>
+                <View>
+                  <Text style={s.settingsCardTitle}>LUNA'S PERSONALITY</Text>
+                  <Text style={s.labelHint}>Assistant name: Idris</Text>
+                </View>
+                <TouchableOpacity
+                  style={s.resetPromptBtn}
+                  onPress={() => setSystemPrompt(DEFAULT_PROMPT)}
+                >
+                  <Text style={s.resetPromptText}>↺ Reset Default</Text>
+                </TouchableOpacity>
+              </View>
+
+              <TextInput
+                style={s.textArea}
+                value={systemPrompt}
+                onChangeText={setSystemPrompt}
+                multiline
+                textAlignVertical="top"
+                placeholderTextColor={C.textMuted}
+              />
+            </View>
+
+            <TouchableOpacity style={s.saveBtn} onPress={saveSettings} activeOpacity={0.85}>
+              <Text style={s.saveBtnText}>💾  Save & Sync Settings</Text>
             </TouchableOpacity>
           </ScrollView>
         )}
 
         {/* ====== LOGS ====== */}
         {activeTab === 'logs' && (
-          <ScrollView style={s.logsContainer} ref={scrollViewRef} onContentSizeChange={() => scrollViewRef.current?.scrollToEnd({ animated: true })}>
-            {logs.map((log, i) => (
-              <Text key={i} selectable style={s.logText}>{log}</Text>
-            ))}
-          </ScrollView>
+          <View style={{ flex: 1 }}>
+            <View style={s.logsTopBar}>
+              <Text style={s.logsCountText}>{logs.length} log entries</Text>
+              <TouchableOpacity
+                style={s.clearChip}
+                onPress={() => {
+                  logsRef.current = [];
+                  setLogs([]);
+                }}
+              >
+                <Text style={s.clearChipText}>Clear Logs</Text>
+              </TouchableOpacity>
+            </View>
+            <ScrollView
+              style={s.logsContainer}
+              ref={scrollViewRef}
+              onContentSizeChange={() => scrollViewRef.current?.scrollToEnd({ animated: true })}
+            >
+              {logs.map((entry, i) => (
+                <Text key={i} selectable style={[s.logText, { color: getLogColor(entry) }]}>
+                  {entry}
+                </Text>
+              ))}
+            </ScrollView>
+          </View>
         )}
 
         {/* ====== CONTACTS MODAL ====== */}
         <Modal visible={isContactsModalVisible} animationType="slide" transparent={true}>
           <View style={s.modalOverlay}>
             <View style={s.modalContent}>
-              <Text style={s.modalTitle}>Select Contacts to Exclude</Text>
-              <Text style={s.modalSubtitle}>These contacts will be ignored by Luna.</Text>
-              
-              <TextInput 
-                style={[s.input, { marginBottom: 12 }]} 
-                placeholder="🔍 Search contacts..." 
-                placeholderTextColor={C.textMuted} 
-                value={contactSearch} 
-                onChangeText={setContactSearch} 
-              />
-              
+              <View style={s.modalHeaderRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={s.modalTitle}>Exclude Contacts</Text>
+                  <Text style={s.modalSubtitle}>
+                    {excludedList.length} selected · {syncedContactCount} synced
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={s.modalCloseX}
+                  onPress={() => {
+                    setContactsModalVisible(false);
+                    setContactSearch('');
+                  }}
+                >
+                  <Text style={s.modalCloseXText}>✕</Text>
+                </TouchableOpacity>
+              </View>
+
+              <View style={s.searchBoxRow}>
+                <TextInput
+                  style={[s.input, { flex: 1, marginBottom: 0 }]}
+                  placeholder="🔍 Search by name or ID..."
+                  placeholderTextColor={C.textMuted}
+                  value={contactSearch}
+                  onChangeText={setContactSearch}
+                />
+                {contactSearch ? (
+                  <TouchableOpacity style={s.clearSearchBtn} onPress={() => setContactSearch('')}>
+                    <Text style={{ color: C.textDim, fontWeight: '700' }}>✕</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+
               <FlatList
+                style={{ marginTop: 10 }}
                 data={Object.entries(contacts).filter(([jid, name]) => {
                   if (!contactSearch.trim()) return true;
                   const q = contactSearch.toLowerCase();
@@ -679,161 +1082,604 @@ function LunaApp() {
                 keyExtractor={([jid]) => jid}
                 renderItem={({ item: [jid, name] }) => {
                   const num = jid.split('@')[0].split(':')[0];
-                  const currentList = excludedNumbers.split(',').map(n => n.replace(/\D/g, '')).filter(n => n);
-                  const isExcluded = currentList.includes(num);
+                  const isExcluded = excludedList.includes(num);
+                  const initial = (name || '?').trim().charAt(0).toUpperCase() || '?';
                   return (
-                    <TouchableOpacity style={[s.contactItem, isExcluded && { backgroundColor: 'rgba(99,102,241,0.1)' }]} onPress={() => {
-                      let list = [...currentList];
-                      if (list.includes(num)) {
-                        list = list.filter(n => n !== num);
-                      } else {
-                        list.push(num);
-                      }
-                      setExcludedNumbers(list.join(', '));
-                    }}>
+                    <TouchableOpacity
+                      style={[s.contactItem, isExcluded && s.contactItemSelected]}
+                      activeOpacity={0.75}
+                      onPress={() => {
+                        let list = [...excludedList];
+                        if (list.includes(num)) {
+                          list = list.filter(n => n !== num);
+                        } else {
+                          list.push(num);
+                        }
+                        setExcludedNumbers(list.join(', '));
+                      }}
+                    >
+                      <View style={[s.contactAvatar, isExcluded && { backgroundColor: C.accentSoft }]}>
+                        <Text style={[s.contactAvatarText, isExcluded && { color: C.accentLight }]}>{initial}</Text>
+                      </View>
                       <View style={{ flex: 1 }}>
-                        <Text style={s.contactName}>{name}</Text>
+                        <Text style={s.contactName} numberOfLines={1}>{name}</Text>
                         <Text style={s.contactNum}>+{num}</Text>
                       </View>
-                      <View style={{ width: 28, height: 28, borderRadius: 14, borderWidth: 2, borderColor: isExcluded ? C.accent : '#555', backgroundColor: isExcluded ? C.accent : 'transparent', alignItems: 'center', justifyContent: 'center' }}>
-                        {isExcluded && <Text style={{ color: '#fff', fontSize: 16, fontWeight: 'bold' }}>✓</Text>}
+                      <View style={[s.checkCircle, isExcluded && s.checkCircleActive]}>
+                        {isExcluded && <Text style={{ color: '#fff', fontSize: 14, fontWeight: '800' }}>✓</Text>}
                       </View>
                     </TouchableOpacity>
                   );
                 }}
-                ListEmptyComponent={<Text style={{color: C.textMuted, textAlign: 'center', marginTop: 20}}>No contacts found.</Text>}
+                ListEmptyComponent={
+                  <Text style={{ color: C.textMuted, textAlign: 'center', marginTop: 30, marginBottom: 20 }}>
+                    No matching contacts found.
+                  </Text>
+                }
               />
 
-              <TouchableOpacity style={{ marginTop: 15, backgroundColor: C.accent, paddingVertical: 14, borderRadius: 12, alignItems: 'center' }} onPress={() => {
-                setContactsModalVisible(false);
-                setContactSearch('');
-                // Immediately send updated config to backend
-                sendConfig(socketRef, nvidiaApiKey, groqApiKey, systemPrompt, excludedNumbers, relationships);
-              }}>
-                <Text style={s.saveBtnText}>Done</Text>
+              <TouchableOpacity
+                style={s.modalDoneBtn}
+                onPress={() => {
+                  setContactsModalVisible(false);
+                  setContactSearch('');
+                  sendConfig(socketRef, nvidiaApiKey, groqApiKey, systemPrompt, excludedNumbers, relationships, isPaused);
+                }}
+              >
+                <Text style={s.saveBtnText}>Done ({excludedList.length} Excluded)</Text>
               </TouchableOpacity>
             </View>
           </View>
         </Modal>
 
       </KeyboardAvoidingView>
+
+      {/* Bottom Navigation Bar */}
+      <View style={s.bottomNav}>
+        {TABS.map(tab => {
+          const active = activeTab === tab.key;
+          return (
+            <TouchableOpacity
+              key={tab.key}
+              style={[s.navItem, active && s.navItemActive]}
+              onPress={() => setActiveTab(tab.key)}
+              activeOpacity={0.75}
+            >
+              <View style={s.navIconWrap}>
+                <Text style={[s.navIcon, !active && { opacity: 0.65 }]}>{tab.icon}</Text>
+                {tab.key === 'inbox' && activities.length > 0 && (
+                  <View style={s.navBadge}>
+                    <Text style={s.navBadgeText}>{activities.length > 99 ? '99+' : activities.length}</Text>
+                  </View>
+                )}
+              </View>
+              <Text style={[s.navLabel, active && s.navLabelActive]}>{tab.label}</Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
     </SafeAreaView>
   );
 }
 
-// ---- Premium Dark Styles ----
+// ---- Modern Obsidian & Violet Styles ----
 const s = StyleSheet.create({
   container: { flex: 1, backgroundColor: C.bg },
 
   // Header
-  header: { paddingVertical: 18, paddingHorizontal: 20, backgroundColor: C.card, borderBottomWidth: 1, borderBottomColor: C.cardBorder, alignItems: 'center' },
-  headerTitle: { fontSize: 28, fontWeight: '800', color: C.accent, letterSpacing: 1 },
-  statusBadge: { flexDirection: 'row', alignItems: 'center', marginTop: 6 },
-  statusDot: { width: 8, height: 8, borderRadius: 4, marginRight: 6 },
-  statusText: { fontSize: 13, fontWeight: '600' },
-
-  // Tabs
-  tabs: { flexDirection: 'row', backgroundColor: C.card, borderBottomWidth: 1, borderBottomColor: C.cardBorder },
-  tab: { flex: 1, paddingVertical: 10, alignItems: 'center', borderBottomWidth: 2, borderBottomColor: 'transparent' },
-  activeTab: { borderBottomColor: C.accent },
-  tabText: { fontSize: 11, color: C.textMuted, fontWeight: '600', marginTop: 1 },
-  activeTabText: { color: C.accent },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 14,
+    paddingHorizontal: 18,
+    backgroundColor: C.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: C.border,
+  },
+  headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  brandAvatar: {
+    width: 40,
+    height: 40,
+    borderRadius: 14,
+    backgroundColor: C.accentSoft,
+    borderWidth: 1,
+    borderColor: C.accent + '44',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  brandEmoji: { fontSize: 20 },
+  headerTitle: { fontSize: 20, fontWeight: '800', color: C.text, letterSpacing: 0.3 },
+  headerSubtitle: { fontSize: 11, color: C.textDim, fontWeight: '500' },
+  statusBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 20,
+    borderWidth: 1,
+    maxWidth: 150,
+  },
+  statusDot: { width: 7, height: 7, borderRadius: 4, marginRight: 6 },
+  statusText: { fontSize: 11, fontWeight: '700' },
 
   content: { flex: 1 },
   scrollPad: { flex: 1, padding: 16 },
 
   // Dashboard - QR Card
-  qrCard: { backgroundColor: C.card, borderRadius: 16, padding: 24, alignItems: 'center', borderWidth: 1, borderColor: C.cardBorder },
-  qrTitle: { fontSize: 20, fontWeight: '700', color: C.text, marginBottom: 6 },
-  qrSubtitle: { color: C.textDim, fontSize: 13, marginBottom: 20 },
-  qrWrapper: { backgroundColor: '#fff', padding: 16, borderRadius: 12 },
+  qrCard: {
+    backgroundColor: C.surface,
+    borderRadius: 20,
+    padding: 24,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: C.border,
+    marginBottom: 18,
+  },
+  qrHeaderBadge: {
+    backgroundColor: C.accentSoft,
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    borderRadius: 12,
+    marginBottom: 10,
+  },
+  qrHeaderBadgeText: { color: C.accentLight, fontSize: 10, fontWeight: '800', letterSpacing: 1 },
+  qrTitle: { fontSize: 21, fontWeight: '800', color: C.text, marginBottom: 6 },
+  qrSubtitle: { color: C.textDim, fontSize: 12, textAlign: 'center', marginBottom: 18 },
+  qrWrapper: { backgroundColor: '#fff', padding: 16, borderRadius: 16 },
 
-  // Dashboard - Status Card
-  statusCard: { backgroundColor: C.card, borderRadius: 16, padding: 24, alignItems: 'center', borderWidth: 1, borderColor: C.cardBorder, marginBottom: 16 },
-  cardEmoji: { fontSize: 40, marginBottom: 8 },
-  cardTitle: { fontSize: 24, fontWeight: '800', color: C.text, marginBottom: 4 },
-  cardSubtitle: { color: C.textDim, fontSize: 14, marginBottom: 16 },
-  statusPill: { paddingHorizontal: 16, paddingVertical: 6, borderRadius: 20, borderWidth: 1 },
-  statusPillText: { fontSize: 13, fontWeight: '700' },
+  // Dashboard - Hero Card
+  heroCard: {
+    backgroundColor: C.surface,
+    borderRadius: 20,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: C.border,
+    marginBottom: 14,
+  },
+  heroTopRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  heroEyebrow: { color: C.accentLight, fontSize: 10, fontWeight: '800', letterSpacing: 1.2, marginBottom: 4 },
+  heroTitle: { fontSize: 22, fontWeight: '800', color: C.text, marginBottom: 4 },
+  heroSubtitle: { color: C.textDim, fontSize: 13, lineHeight: 18 },
+  heroIconBox: {
+    width: 56,
+    height: 56,
+    borderRadius: 18,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  divider: { height: 1, backgroundColor: C.border, marginVertical: 16 },
+  pauseRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  pauseTitle: { color: C.text, fontSize: 15, fontWeight: '700' },
+  pauseDesc: { color: C.textMuted, fontSize: 12, marginTop: 2 },
 
   // Dashboard - Stats
-  statsRow: { flexDirection: 'row', marginBottom: 16, gap: 10 },
-  statCard: { flex: 1, backgroundColor: C.card, borderRadius: 12, padding: 16, alignItems: 'center', borderWidth: 1, borderColor: C.cardBorder },
-  statNumber: { fontSize: 28, fontWeight: '800', color: C.accent },
+  statsRow: { flexDirection: 'row', gap: 10, marginBottom: 20 },
+  statCard: {
+    flex: 1,
+    backgroundColor: C.surface,
+    borderRadius: 16,
+    paddingVertical: 16,
+    paddingHorizontal: 10,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  statNumber: { fontSize: 26, fontWeight: '800' },
   statLabel: { fontSize: 12, color: C.textDim, marginTop: 4, fontWeight: '600' },
 
-  // Dashboard - Pause Button
-  pauseBtn: { backgroundColor: C.card, borderRadius: 12, padding: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: C.orange + '44', marginBottom: 16 },
-  pauseBtnActive: { borderColor: C.green + '44', backgroundColor: C.green + '11' },
-  pauseBtnIcon: { fontSize: 18, marginRight: 10 },
-  pauseBtnText: { color: C.text, fontSize: 16, fontWeight: '700' },
+  // Dashboard - Controls
+  groupLabel: { color: C.textMuted, fontSize: 11, fontWeight: '800', letterSpacing: 1.1, marginBottom: 10 },
+  actionRow: { flexDirection: 'row', gap: 12, marginBottom: 12 },
+  primaryActionBtn: {
+    flex: 1,
+    backgroundColor: C.accent,
+    borderRadius: 16,
+    padding: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  dangerActionBtn: {
+    flex: 1,
+    backgroundColor: C.redSoft,
+    borderRadius: 16,
+    padding: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    borderWidth: 1,
+    borderColor: C.red + '44',
+  },
+  actionEmoji: { fontSize: 22 },
+  actionTitle: { color: '#fff', fontSize: 14, fontWeight: '800' },
+  actionSub: { color: 'rgba(255,255,255,0.72)', fontSize: 11, marginTop: 1 },
 
-  // Dashboard - Action Buttons
-  actionRow: { flexDirection: 'row', gap: 12 },
-  startBtn: { flex: 1, backgroundColor: C.accent, borderRadius: 12, padding: 16, alignItems: 'center' },
-  logoutBtn: { flex: 1, backgroundColor: C.red + '22', borderRadius: 12, padding: 16, alignItems: 'center', borderWidth: 1, borderColor: C.red + '44' },
-  btnIcon: { fontSize: 20, marginBottom: 4 },
-  btnLabel: { color: C.text, fontSize: 14, fontWeight: '700' },
+  voiceCard: {
+    backgroundColor: C.surface,
+    borderRadius: 16,
+    padding: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  voiceIconWrap: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: C.accentSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  voiceTitle: { color: C.text, fontSize: 15, fontWeight: '700' },
+  voiceSub: { color: C.textDim, fontSize: 12, marginTop: 2 },
+  chevron: { color: C.textMuted, fontSize: 26, fontWeight: '400' },
+
+  sectionHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
+  linkText: { color: C.accentLight, fontSize: 13, fontWeight: '700' },
+  miniActivityCard: {
+    backgroundColor: C.surface,
+    borderRadius: 14,
+    padding: 13,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: C.border,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  miniDotWrap: { width: 10, alignItems: 'center' },
+  miniDot: { width: 8, height: 8, borderRadius: 4 },
+  miniTitle: { color: C.text, fontSize: 13, fontWeight: '700' },
+  miniSub: { color: C.textDim, fontSize: 12, marginTop: 1 },
+  miniTime: { color: C.textMuted, fontSize: 11 },
 
   // Inbox
-  sectionTitle: { fontSize: 20, fontWeight: '800', color: C.text, marginBottom: 16 },
-  emptyState: { alignItems: 'center', paddingVertical: 60 },
-  emptyEmoji: { fontSize: 48, marginBottom: 12 },
-  emptyText: { fontSize: 18, fontWeight: '700', color: C.textDim },
-  emptySubtext: { color: C.textMuted, marginTop: 4 },
+  sectionTitle: { fontSize: 22, fontWeight: '800', color: C.text, marginBottom: 12 },
+  clearChip: {
+    backgroundColor: C.surfaceElevated,
+    borderWidth: 1,
+    borderColor: C.border,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 10,
+  },
+  clearChipText: { color: C.textDim, fontSize: 12, fontWeight: '700' },
+  filterRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 16 },
+  filterChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 18,
+    backgroundColor: C.surface,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  filterChipActive: { backgroundColor: C.accentSoft, borderColor: C.accent },
+  filterChipText: { color: C.textDim, fontSize: 12, fontWeight: '600' },
+  filterChipTextActive: { color: C.accentLight, fontWeight: '700' },
 
-  activityCard: { backgroundColor: C.card, borderRadius: 12, padding: 14, marginBottom: 10, borderLeftWidth: 4, borderWidth: 1, borderColor: C.cardBorder },
-  activityHeader: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 },
-  activityTitle: { fontWeight: '700', color: C.text, fontSize: 14, flex: 1 },
-  activityTime: { color: C.textMuted, fontSize: 12 },
-  activityMessage: { color: C.textDim, fontSize: 13, lineHeight: 18 },
-  replyPreview: { marginTop: 8, backgroundColor: C.accent + '11', borderRadius: 8, padding: 10 },
-  replyLabel: { color: C.accentLight, fontSize: 11, fontWeight: '700', marginBottom: 4 },
-  replyText: { color: C.textDim, fontSize: 13, fontStyle: 'italic' },
+  emptyState: { alignItems: 'center', paddingVertical: 64 },
+  emptyIconCircle: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    backgroundColor: C.surface,
+    borderWidth: 1,
+    borderColor: C.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 14,
+  },
+  emptyText: { fontSize: 17, fontWeight: '700', color: C.text },
+  emptySubtext: { color: C.textMuted, fontSize: 13, marginTop: 4 },
+
+  activityCard: {
+    backgroundColor: C.surface,
+    borderRadius: 16,
+    padding: 15,
+    marginBottom: 12,
+    borderLeftWidth: 4,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  activityHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 8 },
+  avatarSmall: { width: 34, height: 34, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  avatarSmallText: { fontSize: 14, fontWeight: '800' },
+  activityTitle: { fontWeight: '700', color: C.text, fontSize: 14 },
+  activityTime: { color: C.textMuted, fontSize: 11, marginTop: 1 },
+  priorityPill: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 },
+  priorityPillText: { fontSize: 10, fontWeight: '800', letterSpacing: 0.6 },
+  activityMessage: { color: C.textDim, fontSize: 13, lineHeight: 19 },
+  replyPreview: {
+    marginTop: 10,
+    backgroundColor: C.accentSoft,
+    borderRadius: 10,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: C.accent + '33',
+  },
+  replyLabel: { color: C.accentLight, fontSize: 10, fontWeight: '800', letterSpacing: 0.8, marginBottom: 3 },
+  replyText: { color: C.text, fontSize: 13, lineHeight: 18 },
 
   // Chat with Luna
   chatContainer: { flex: 1 },
   chatMessages: { flex: 1, backgroundColor: C.bg },
-  chatEmpty: { alignItems: 'center', paddingVertical: 80 },
-  chatEmptyEmoji: { fontSize: 48, marginBottom: 12 },
-  chatEmptyTitle: { fontSize: 20, fontWeight: '700', color: C.textDim, marginBottom: 6 },
-  chatEmptyText: { color: C.textMuted, textAlign: 'center', paddingHorizontal: 40 },
+  chatEmpty: { alignItems: 'center', paddingTop: 50, paddingHorizontal: 20 },
+  chatHeroCircle: {
+    width: 76,
+    height: 76,
+    borderRadius: 28,
+    backgroundColor: C.accentSoft,
+    borderWidth: 1,
+    borderColor: C.accent + '44',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 16,
+  },
+  chatEmptyTitle: { fontSize: 20, fontWeight: '800', color: C.text, marginBottom: 8 },
+  chatEmptyText: { color: C.textDim, fontSize: 13, textAlign: 'center', lineHeight: 19, marginBottom: 22 },
+  suggestionsWrap: { gap: 8, width: '100%' },
+  suggestionChip: {
+    backgroundColor: C.surface,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 14,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    alignItems: 'center',
+  },
+  suggestionText: { color: C.accentLight, fontSize: 13, fontWeight: '600' },
 
-  chatBubble: { maxWidth: '80%', borderRadius: 16, padding: 12, marginBottom: 8 },
-  chatBubbleLuna: { alignSelf: 'flex-start', backgroundColor: C.card, borderBottomLeftRadius: 4 },
-  chatBubbleUser: { alignSelf: 'flex-end', backgroundColor: C.accent },
-  chatBubbleText: { color: C.text, fontSize: 15, lineHeight: 21 },
+  chatRow: { flexDirection: 'row', alignItems: 'flex-end', marginBottom: 10 },
+  chatRowUser: { justifyContent: 'flex-end' },
+  chatRowLuna: { justifyContent: 'flex-start', gap: 8 },
+  lunaMsgBadge: {
+    width: 28,
+    height: 28,
+    borderRadius: 10,
+    backgroundColor: C.accentSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 2,
+  },
+  chatBubble: { maxWidth: '78%', borderRadius: 18, paddingHorizontal: 14, paddingVertical: 10 },
+  chatBubbleLuna: {
+    backgroundColor: C.surface,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderBottomLeftRadius: 4,
+  },
+  chatBubbleUser: { backgroundColor: C.accent, borderBottomRightRadius: 4 },
+  chatBubbleText: { color: C.text, fontSize: 14, lineHeight: 20 },
   chatBubbleTextUser: { color: '#fff' },
   chatBubbleTime: { color: C.textMuted, fontSize: 10, marginTop: 4, alignSelf: 'flex-end' },
-  chatBubbleTimeUser: { color: 'rgba(255,255,255,0.6)' },
+  chatBubbleTimeUser: { color: 'rgba(255,255,255,0.68)' },
 
-  chatInputRow: { flexDirection: 'row', padding: 10, backgroundColor: C.card, borderTopWidth: 1, borderTopColor: C.cardBorder, alignItems: 'center' },
-  chatInput: { flex: 1, backgroundColor: C.inputBg, borderRadius: 24, paddingHorizontal: 16, paddingVertical: 10, color: C.text, fontSize: 15, borderWidth: 1, borderColor: C.inputBorder },
-  chatSendBtn: { width: 44, height: 44, borderRadius: 22, backgroundColor: C.accent, alignItems: 'center', justifyContent: 'center', marginLeft: 8 },
-  chatSendText: { color: '#fff', fontSize: 20, fontWeight: '700' },
+  chatInputRow: {
+    flexDirection: 'row',
+    padding: 12,
+    backgroundColor: C.surface,
+    borderTopWidth: 1,
+    borderTopColor: C.border,
+    alignItems: 'center',
+    gap: 10,
+  },
+  chatInput: {
+    flex: 1,
+    backgroundColor: C.inputBg,
+    borderRadius: 22,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    color: C.text,
+    fontSize: 14,
+    borderWidth: 1,
+    borderColor: C.inputBorder,
+  },
+  chatSendBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: C.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  chatSendText: { color: '#fff', fontSize: 18, fontWeight: '700' },
 
   // Settings
-  label: { fontWeight: '700', marginTop: 18, marginBottom: 4, color: C.text, fontSize: 14 },
-  labelHint: { color: C.textMuted, fontSize: 12, marginBottom: 6 },
-  input: { backgroundColor: C.inputBg, borderWidth: 1, borderColor: C.inputBorder, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, fontSize: 15, color: C.text },
-  textArea: { backgroundColor: C.inputBg, borderWidth: 1, borderColor: C.inputBorder, borderRadius: 12, padding: 14, fontSize: 14, height: 180, color: C.text },
-  saveBtn: { backgroundColor: C.accent, borderRadius: 12, padding: 16, alignItems: 'center', marginTop: 24 },
-  saveBtnText: { color: '#fff', fontSize: 16, fontWeight: '800' },
+  toastBanner: {
+    backgroundColor: C.greenSoft,
+    borderWidth: 1,
+    borderColor: C.green + '55',
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    marginBottom: 14,
+  },
+  toastBannerText: { color: '#34D399', fontSize: 13, fontWeight: '700', textAlign: 'center' },
+  settingsCard: {
+    backgroundColor: C.surface,
+    borderRadius: 18,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: C.border,
+    marginBottom: 16,
+  },
+  settingsCardTitle: { color: C.accentLight, fontSize: 11, fontWeight: '800', letterSpacing: 1.1, marginBottom: 6 },
+  label: { fontWeight: '700', marginTop: 12, marginBottom: 6, color: C.text, fontSize: 13 },
+  labelHint: { color: C.textMuted, fontSize: 11, marginBottom: 6, marginTop: -2 },
+  input: {
+    backgroundColor: C.inputBg,
+    borderWidth: 1,
+    borderColor: C.inputBorder,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    fontSize: 14,
+    color: C.text,
+    marginBottom: 4,
+  },
+  secretRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4 },
+  eyeBtn: {
+    backgroundColor: C.surfaceElevated,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  eyeBtnText: { color: C.textDim, fontSize: 12, fontWeight: '700' },
+  promptHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
+  resetPromptBtn: {
+    backgroundColor: C.surfaceElevated,
+    borderWidth: 1,
+    borderColor: C.border,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+  },
+  resetPromptText: { color: C.accentLight, fontSize: 11, fontWeight: '700' },
+  textArea: {
+    backgroundColor: C.inputBg,
+    borderWidth: 1,
+    borderColor: C.inputBorder,
+    borderRadius: 12,
+    padding: 14,
+    fontSize: 13,
+    lineHeight: 19,
+    height: 170,
+    color: C.text,
+  },
+  saveBtn: { backgroundColor: C.accent, borderRadius: 16, padding: 16, alignItems: 'center', marginTop: 4 },
+  saveBtnText: { color: '#fff', fontSize: 15, fontWeight: '800' },
 
   // Logs
-  logsContainer: { flex: 1, backgroundColor: '#0d0f18', padding: 12 },
-  logText: { color: C.green, fontFamily: 'monospace', fontSize: 12, marginBottom: 3, lineHeight: 17 },
+  logsTopBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    backgroundColor: C.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: C.border,
+  },
+  logsCountText: { color: C.textDim, fontSize: 12, fontWeight: '600' },
+  logsContainer: { flex: 1, backgroundColor: '#06080F', padding: 14 },
+  logText: { fontFamily: 'monospace', fontSize: 11.5, marginBottom: 4, lineHeight: 17 },
 
   // Contacts Button & Modal
-  contactsBtn: { backgroundColor: C.cardBorder, paddingHorizontal: 15, paddingVertical: 14, borderRadius: 10, marginLeft: 10 },
-  contactsBtnText: { color: C.accent, fontWeight: '700', fontSize: 14 },
-  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.85)', justifyContent: 'center', padding: 20 },
-  modalContent: { backgroundColor: C.card, borderRadius: 16, padding: 20, maxHeight: '80%', borderWidth: 1, borderColor: C.cardBorder },
-  modalTitle: { fontSize: 20, fontWeight: 'bold', color: C.text, marginBottom: 5 },
-  modalSubtitle: { fontSize: 14, color: C.textMuted, marginBottom: 15 },
-  contactItem: { flexDirection: 'row', alignItems: 'center', paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: '#2A2A2A' },
-  contactName: { color: C.text, fontSize: 16, fontWeight: '600' },
-  contactNum: { color: C.textMuted, fontSize: 13, marginTop: 2 },
+  contactsBtn: {
+    backgroundColor: C.accentSoft,
+    borderWidth: 1,
+    borderColor: C.accent + '55',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: 12,
+  },
+  contactsBtnText: { color: C.accentLight, fontWeight: '700', fontSize: 13 },
+  modalOverlay: { flex: 1, backgroundColor: 'rgba(4, 6, 15, 0.85)', justifyContent: 'center', padding: 18 },
+  modalContent: {
+    backgroundColor: C.surface,
+    borderRadius: 22,
+    padding: 18,
+    maxHeight: '84%',
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  modalHeaderRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 14 },
+  modalTitle: { fontSize: 19, fontWeight: '800', color: C.text },
+  modalSubtitle: { fontSize: 12, color: C.textDim, marginTop: 2 },
+  modalCloseX: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: C.surfaceElevated,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalCloseXText: { color: C.textDim, fontSize: 14, fontWeight: '800' },
+  searchBoxRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  clearSearchBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 12,
+    backgroundColor: C.surfaceElevated,
+    borderRadius: 12,
+  },
+  contactItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 11,
+    paddingHorizontal: 10,
+    borderRadius: 12,
+    marginBottom: 4,
+    gap: 12,
+  },
+  contactItemSelected: { backgroundColor: C.accentSoft },
+  contactAvatar: {
+    width: 38,
+    height: 38,
+    borderRadius: 13,
+    backgroundColor: C.surfaceElevated,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  contactAvatarText: { color: C.textDim, fontSize: 15, fontWeight: '800' },
+  contactName: { color: C.text, fontSize: 15, fontWeight: '600' },
+  contactNum: { color: C.textMuted, fontSize: 12, marginTop: 2 },
+  checkCircle: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    borderWidth: 2,
+    borderColor: C.inputBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  checkCircleActive: { backgroundColor: C.accent, borderColor: C.accent },
+  modalDoneBtn: {
+    marginTop: 12,
+    backgroundColor: C.accent,
+    paddingVertical: 14,
+    borderRadius: 14,
+    alignItems: 'center',
+  },
+
+  // Bottom Navigation
+  bottomNav: {
+    flexDirection: 'row',
+    backgroundColor: C.surface,
+    borderTopWidth: 1,
+    borderTopColor: C.border,
+    paddingVertical: 6,
+    paddingHorizontal: 6,
+  },
+  navItem: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 6,
+    borderRadius: 12,
+  },
+  navItemActive: { backgroundColor: C.accentSoft },
+  navIconWrap: { position: 'relative', alignItems: 'center', justifyContent: 'center' },
+  navIcon: { fontSize: 18 },
+  navBadge: {
+    position: 'absolute',
+    top: -4,
+    right: -12,
+    backgroundColor: C.accent,
+    borderRadius: 8,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    minWidth: 16,
+    alignItems: 'center',
+  },
+  navBadgeText: { color: '#fff', fontSize: 9, fontWeight: '800' },
+  navLabel: { fontSize: 10, color: C.textMuted, fontWeight: '600', marginTop: 2 },
+  navLabelActive: { color: C.accentLight, fontWeight: '800' },
 });
 
 export default function App() {

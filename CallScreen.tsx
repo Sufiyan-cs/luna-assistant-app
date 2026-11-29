@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useRef } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity,
-  Animated, Easing, PermissionsAndroid, Platform,
+  Animated, Easing, PermissionsAndroid, Platform, StatusBar, SafeAreaView,
 } from 'react-native';
 import Voice from '@react-native-voice/voice';
 import Tts from 'react-native-tts';
@@ -25,23 +25,20 @@ export default function CallScreen({ socket, onEndCall, callerName = 'Idris', re
 
   // ── Pulse animation ──────────────────────────────────────────────────────────
   useEffect(() => {
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulseAnim, { toValue: 1.25, duration: 700, useNativeDriver: true, easing: Easing.inOut(Easing.ease) }),
-        Animated.timing(pulseAnim, { toValue: 1,    duration: 700, useNativeDriver: true, easing: Easing.inOut(Easing.ease) }),
-      ]),
-    );
-    if (callState === 'active') {
-      loop.start();
-    } else {
-      // Fast pulse for ringing
-      Animated.loop(
-        Animated.sequence([
-          Animated.timing(pulseAnim, { toValue: 1.1, duration: 400, useNativeDriver: true, easing: Easing.inOut(Easing.ease) }),
-          Animated.timing(pulseAnim, { toValue: 1,    duration: 400, useNativeDriver: true, easing: Easing.inOut(Easing.ease) }),
-        ])
-      ).start();
-    }
+    const loop = callState === 'active'
+      ? Animated.loop(
+          Animated.sequence([
+            Animated.timing(pulseAnim, { toValue: 1.18, duration: 750, useNativeDriver: true, easing: Easing.inOut(Easing.ease) }),
+            Animated.timing(pulseAnim, { toValue: 1,    duration: 750, useNativeDriver: true, easing: Easing.inOut(Easing.ease) }),
+          ]),
+        )
+      : Animated.loop(
+          Animated.sequence([
+            Animated.timing(pulseAnim, { toValue: 1.1, duration: 420, useNativeDriver: true, easing: Easing.inOut(Easing.ease) }),
+            Animated.timing(pulseAnim, { toValue: 1,   duration: 420, useNativeDriver: true, easing: Easing.inOut(Easing.ease) }),
+          ]),
+        );
+    loop.start();
     return () => loop.stop();
   }, [pulseAnim, callState]);
 
@@ -49,12 +46,10 @@ export default function CallScreen({ socket, onEndCall, callerName = 'Idris', re
   useEffect(() => {
     if (callState !== 'active') return;
 
-    // TTS Setup
     Tts.setDefaultRate(0.48);
     Tts.setDefaultPitch(1.0);
 
     Tts.voices().then(voices => {
-      // Prefer an English female voice if available, otherwise just english
       const pick = voices.find(v =>
         v.language?.startsWith('en') && v.name?.toLowerCase().includes('female'),
       ) || voices.find(v => v.language?.startsWith('en'));
@@ -72,27 +67,24 @@ export default function CallScreen({ socket, onEndCall, callerName = 'Idris', re
     Tts.addEventListener('tts-finish', onFinish);
     Tts.addEventListener('tts-error', onError);
 
-    // Voice setup
     Voice.onSpeechStart   = () => { setIsListening(true);  setStatus('Listening...'); };
-    Voice.onSpeechEnd     = () => { setIsListening(false); setStatus('Processing...'); };
+    Voice.onSpeechEnd     = () => { setIsListening(false); setStatus('Thinking...'); };
     Voice.onSpeechResults = onSpeechResult;
     Voice.onSpeechError   = () => {
       setIsListening(false);
-      setStatus('Tap to speak');
+      setStatus('Hold button to speak');
     };
 
-    // Socket
     const handleVoiceReply = (data: { text: string }) => {
       isProcessing.current = false;
-      setStatus('Luna speaking...');
+      setStatus('Luna is speaking...');
       Tts.speak(data.text);
     };
     socket?.on('voice_reply', handleVoiceReply);
 
-    // Start
     requestMicPermission().then(granted => {
       if (granted) {
-        setStatus('Tap to speak');
+        setStatus('Hold button to speak');
         const greet = reason
           ? `Hi Idris, I am calling about ${reason}. How can I help?`
           : `Hi Idris, I am Luna. How can I help you?`;
@@ -127,7 +119,7 @@ export default function CallScreen({ socket, onEndCall, callerName = 'Idris', re
     try {
       await Voice.start('en-US');
     } catch (e) {
-      setStatus('Tap to speak');
+      setStatus('Hold button to speak');
     }
   };
 
@@ -163,28 +155,61 @@ export default function CallScreen({ socket, onEndCall, callerName = 'Idris', re
   };
 
   // ── UI ────────────────────────────────────────────────────────────────────────
-  const ringColor = callState === 'incoming' ? '#7C4DFF' : isListening ? '#4CAF50' : isSpeaking ? '#FF9800' : '#7C4DFF';
+  const ringColor = callState === 'incoming'
+    ? '#7C5CFF'
+    : isListening
+      ? '#10B981'
+      : isSpeaking
+        ? '#F59E0B'
+        : '#7C5CFF';
 
   return (
-    <View style={s.container}>
-      {/* Avatar */}
-      <Animated.View style={[s.avatarRing, { borderColor: ringColor, transform: [{ scale: pulseAnim }] }]}>
-        <View style={s.avatar}><Text style={s.avatarText}>🤖</Text></View>
-      </Animated.View>
+    <SafeAreaView style={s.container}>
+      <StatusBar barStyle="light-content" backgroundColor="#070913" />
 
-      <Text style={s.name}>Luna AI</Text>
-      <Text style={s.callerLabel}>{callState === 'incoming' ? `Incoming call...` : `Call with ${callerName}`}</Text>
-      <Text style={s.statusText}>{status}</Text>
+      <View style={s.topBadge}>
+        <View style={[s.liveDot, { backgroundColor: ringColor }]} />
+        <Text style={s.topBadgeText}>
+          {callState === 'incoming' ? 'LUNA PRIORITY CALL' : 'VOICE SESSION ACTIVE'}
+        </Text>
+      </View>
+
+      <View style={s.centerSection}>
+        <Animated.View style={[s.outerHalo, { borderColor: ringColor + '33', transform: [{ scale: pulseAnim }] }]}>
+          <View style={[s.avatarRing, { borderColor: ringColor }]}>
+            <View style={s.avatar}>
+              <Text style={s.avatarText}>🌙</Text>
+            </View>
+          </View>
+        </Animated.View>
+
+        <Text style={s.name}>Luna AI</Text>
+        <Text style={s.callerLabel}>
+          {callState === 'incoming' ? `Regarding: ${callerName}` : `Connected • ${callerName}`}
+        </Text>
+
+        {reason ? (
+          <View style={s.reasonPill}>
+            <Text style={s.reasonText} numberOfLines={2}>{reason}</Text>
+          </View>
+        ) : null}
+
+        <View style={s.statusBox}>
+          <Text style={[s.statusText, { color: ringColor === '#7C5CFF' ? '#A78BFA' : ringColor }]}>
+            {status}
+          </Text>
+        </View>
+      </View>
 
       {callState === 'incoming' ? (
         <View style={s.actionRow}>
-          <TouchableOpacity style={[s.callBtn, s.declineBtn]} onPress={handleEndCall}>
-            <Text style={s.callBtnIcon}>📵</Text>
+          <TouchableOpacity style={[s.callBtn, s.declineBtn]} onPress={handleEndCall} activeOpacity={0.85}>
+            <Text style={s.callBtnIcon}>✕</Text>
             <Text style={s.callBtnText}>Decline</Text>
           </TouchableOpacity>
-          <TouchableOpacity style={[s.callBtn, s.acceptBtn]} onPress={handleAcceptCall}>
+          <TouchableOpacity style={[s.callBtn, s.acceptBtn]} onPress={handleAcceptCall} activeOpacity={0.85}>
             <Text style={s.callBtnIcon}>📞</Text>
-            <Text style={s.callBtnText}>Accept</Text>
+            <Text style={s.callBtnText}>Answer</Text>
           </TouchableOpacity>
         </View>
       ) : (
@@ -193,42 +218,140 @@ export default function CallScreen({ socket, onEndCall, callerName = 'Idris', re
             style={[s.speakBtn, isListening && s.speakBtnActive]}
             onPressIn={startListening}
             onPressOut={stopListening}
-            activeOpacity={0.8}
+            activeOpacity={0.85}
           >
             <Text style={s.speakBtnText}>{isListening ? '🎙️ Listening…' : '🎤 Hold to Speak'}</Text>
           </TouchableOpacity>
 
-          <TouchableOpacity style={s.endBtn} onPress={handleEndCall}>
-            <Text style={s.endBtnText}>📵 End Call</Text>
+          <TouchableOpacity style={s.endBtn} onPress={handleEndCall} activeOpacity={0.85}>
+            <Text style={s.endBtnText}>End Call</Text>
           </TouchableOpacity>
         </View>
       )}
-    </View>
+    </SafeAreaView>
   );
 }
 
 const s = StyleSheet.create({
-  container:      { flex: 1, backgroundColor: '#0D0D1A', alignItems: 'center', justifyContent: 'center', padding: 30 },
-  avatarRing:     { width: 160, height: 160, borderRadius: 80, borderWidth: 4, alignItems: 'center', justifyContent: 'center', marginBottom: 24 },
-  avatar:         { width: 140, height: 140, borderRadius: 70, backgroundColor: '#1A1A2E', alignItems: 'center', justifyContent: 'center' },
-  avatarText:     { fontSize: 64 },
-  name:           { color: '#FFFFFF', fontSize: 28, fontWeight: '700', marginBottom: 4 },
-  callerLabel:    { color: '#9E9EC7', fontSize: 16, marginBottom: 16 },
-  statusText:     { color: '#BB86FC', fontSize: 15, textAlign: 'center', marginBottom: 40, paddingHorizontal: 20 },
-  
-  // Incoming Call Actions
-  actionRow:      { flexDirection: 'row', justifyContent: 'space-between', width: '100%', paddingHorizontal: 20 },
-  callBtn:        { alignItems: 'center', justifyContent: 'center', paddingVertical: 16, paddingHorizontal: 30, borderRadius: 50, width: '45%' },
-  acceptBtn:      { backgroundColor: '#4CAF50' },
-  declineBtn:     { backgroundColor: '#B00020' },
-  callBtnIcon:    { fontSize: 24, marginBottom: 4 },
-  callBtnText:    { color: '#FFF', fontSize: 16, fontWeight: 'bold' },
+  container: {
+    flex: 1,
+    backgroundColor: '#070913',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 24,
+    paddingVertical: 36,
+  },
+  topBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#101426',
+    borderWidth: 1,
+    borderColor: '#1D2340',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 20,
+  },
+  liveDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    marginRight: 8,
+  },
+  topBadgeText: {
+    color: '#94A3B8',
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 1.1,
+  },
+  centerSection: {
+    alignItems: 'center',
+    width: '100%',
+  },
+  outerHalo: {
+    width: 186,
+    height: 186,
+    borderRadius: 93,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 24,
+  },
+  avatarRing: {
+    width: 152,
+    height: 152,
+    borderRadius: 76,
+    borderWidth: 3,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatar: {
+    width: 132,
+    height: 132,
+    borderRadius: 66,
+    backgroundColor: '#141933',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarText: { fontSize: 56 },
+  name: { color: '#F8FAFC', fontSize: 30, fontWeight: '800', letterSpacing: 0.4, marginBottom: 6 },
+  callerLabel: { color: '#94A3B8', fontSize: 15, fontWeight: '500', marginBottom: 14 },
+  reasonPill: {
+    backgroundColor: '#101426',
+    borderWidth: 1,
+    borderColor: '#1D2340',
+    borderRadius: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    marginBottom: 18,
+    maxWidth: '90%',
+  },
+  reasonText: { color: '#CBD5E1', fontSize: 13, textAlign: 'center', lineHeight: 18 },
+  statusBox: {
+    paddingHorizontal: 18,
+    paddingVertical: 8,
+    borderRadius: 16,
+    backgroundColor: 'rgba(124, 92, 255, 0.1)',
+  },
+  statusText: { fontSize: 14, fontWeight: '600', textAlign: 'center' },
 
-  // Active Call Actions
-  activeCallActions: { alignItems: 'center', width: '100%' },
-  speakBtn:       { backgroundColor: '#7C4DFF', paddingHorizontal: 36, paddingVertical: 16, borderRadius: 50, marginBottom: 20, width: '80%', alignItems: 'center' },
-  speakBtnActive: { backgroundColor: '#4CAF50' },
-  speakBtnText:   { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
-  endBtn:         { backgroundColor: '#B00020', paddingHorizontal: 36, paddingVertical: 14, borderRadius: 50, width: '80%', alignItems: 'center' },
-  endBtnText:     { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
+  actionRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    width: '100%',
+    gap: 16,
+  },
+  callBtn: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 16,
+    borderRadius: 18,
+    flexDirection: 'row',
+    gap: 8,
+  },
+  acceptBtn: { backgroundColor: '#10B981' },
+  declineBtn: { backgroundColor: '#EF4444' },
+  callBtnIcon: { color: '#FFF', fontSize: 18, fontWeight: '800' },
+  callBtnText: { color: '#FFF', fontSize: 16, fontWeight: '700' },
+
+  activeCallActions: { alignItems: 'center', width: '100%', gap: 12 },
+  speakBtn: {
+    backgroundColor: '#7C5CFF',
+    paddingVertical: 18,
+    borderRadius: 18,
+    width: '100%',
+    alignItems: 'center',
+  },
+  speakBtnActive: { backgroundColor: '#10B981' },
+  speakBtnText: { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
+  endBtn: {
+    backgroundColor: 'rgba(239, 68, 68, 0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(239, 68, 68, 0.45)',
+    paddingVertical: 15,
+    borderRadius: 18,
+    width: '100%',
+    alignItems: 'center',
+  },
+  endBtnText: { color: '#FCA5A5', fontSize: 15, fontWeight: '700' },
 });
