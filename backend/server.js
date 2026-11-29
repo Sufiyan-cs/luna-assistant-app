@@ -416,14 +416,23 @@ io.on('connection', (socket) => {
 
     socket.on('config', (data) => {
         if (data) {
+            const incomingPrompt = typeof data.systemPrompt === 'string'
+                ? data.systemPrompt.replace(/sufiyan/gi, 'Idris')
+                : config.systemPrompt;
+            const promptChanged = incomingPrompt !== config.systemPrompt;
+
             config = {
-                systemPrompt: data.systemPrompt || config.systemPrompt,
+                systemPrompt: incomingPrompt,
                 excludedNumbers: Array.isArray(data.excludedNumbers) ? data.excludedNumbers.map(n => n.toString().replace(/\D/g, '')) : config.excludedNumbers,
                 nvidiaApiKey: data.nvidiaApiKey || config.nvidiaApiKey,
                 groqApiKey: data.groqApiKey || config.groqApiKey,
                 isPaused: data.isPaused !== undefined ? data.isPaused : config.isPaused,
                 relationships: data.relationships || config.relationships
             };
+
+            if (promptChanged) {
+                chatHistories = {};
+            }
             
             if (config.nvidiaApiKey) {
                 try {
