@@ -2,10 +2,12 @@ import React, { useEffect, useState, useRef } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity, ScrollView,
   Animated, Easing, PermissionsAndroid, Platform, StatusBar, SafeAreaView,
+  NativeModules, NativeEventEmitter,
 } from 'react-native';
-import Voice from '@react-native-voice/voice';
 import Tts from 'react-native-tts';
 import { Socket } from 'socket.io-client';
+
+const { LunaSpeech } = NativeModules;
 
 interface CallScreenProps {
   socket: Socket | null;
@@ -107,11 +109,11 @@ export default function CallScreen({
 
     socket?.emit('voice_start', { callerName, reason });
 
-    const onStart = () => {
+    const onTtsStart = () => {
       isSpeakingRef.current = true;
       setIsSpeaking(true);
     };
-    const onFinish = () => {
+    const onTtsFinish = () => {
       isSpeakingRef.current = false;
       setIsSpeaking(false);
       if (!isProcessing.current && !isMutedRef.current) {
@@ -125,48 +127,50 @@ export default function CallScreen({
       setIsSpeaking(false);
     };
 
-    Tts.addEventListener('tts-start', onStart);
-    Tts.addEventListener('tts-finish', onFinish);
+    Tts.addEventListener('tts-start', onTtsStart);
+    Tts.addEventListener('tts-finish', onTtsFinish);
     Tts.addEventListener('tts-cancel', onTtsDoneOrErr);
     Tts.addEventListener('tts-error', onTtsDoneOrErr);
 
-    Voice.onSpeechStart = () => {
+    const speechEmitter = LunaSpeech ? new NativeEventEmitter(LunaSpeech) : null;
+    const subStart = speechEmitter?.addListener('LunaSpeechStart', () => {
       isListeningRef.current = true;
       setIsListening(true);
       setPartialText('');
       setStatus('Listening… speak naturally');
-    };
-    Voice.onSpeechPartialResults = (event: any) => {
-      const partial = event?.value?.[0] || '';
-      if (partial) setPartialText(partial);
-    };
-    Voice.onSpeechEnd = () => {
+    });
+    const subPartial = speechEmitter?.addListener('LunaSpeechPartial', (ev: { text?: string }) => {
+      if (ev?.text) setPartialText(ev.text);
+    });
+    const subEnd = speechEmitter?.addListener('LunaSpeechEnd', () => {
       isListeningRef.current = false;
       setIsListening(false);
       if (isProcessing.current) {
         setStatus('Thinking via NVIDIA AI…');
       }
-    };
-    Voice.onSpeechResults = onSpeechResult;
-    Voice.onSpeechError = (e: any) => {
+    });
+    const subResults = speechEmitter?.addListener('LunaSpeechResults', (ev: { text?: string }) => {
+      handleSpeechText(ev?.text || '');
+    });
+    const subError = speechEmitter?.addListener('LunaSpeechError', (ev: { code?: number; message?: string }) => {
       isListeningRef.current = false;
       setIsListening(false);
       setPartialText('');
 
-      const code = String(e?.error?.code || '');
-      // 6 = speech timeout, 7 = no match, 5 = client side, 8 = busy -> keep real-time loop alive!
+      const code = Number(ev?.code || 0);
       if (!isMutedRef.current && !isSpeakingRef.current && !isProcessing.current) {
-        if (code === '9') {
+        if (code === 9) {
           setStatus('Microphone permission required');
-        } else if (code === '6' || code === '7' || code === '8' || code === '5') {
+        } else if (code === 6 || code === 7 || code === 8 || code === 5) {
+          // Timeout / no match / busy / client -> seamlessly keep listening
           setStatus('Listening…');
           scheduleAutoListen(450);
         } else {
-          setStatus(`Listening retry (${e?.error?.message || code || 'error'})…`);
+          setStatus(`Listening retry (${ev?.message || code})…`);
           scheduleAutoListen(900);
         }
       }
-    };
+    });
 
     const handleVoiceReply = (data: { text: string }) => {
       if (replyTimeoutRef.current) {
@@ -193,10 +197,15 @@ export default function CallScreen({
         return;
       }
 
+      if (!LunaSpeech) {
+        setStatus('Native speech module unavailable');
+        return;
+      }
+
       try {
-        const available = await Voice.isAvailable();
+        const available = await LunaSpeech.isAvailable();
         if (!available) {
-          setStatus('No speech recognition service found on device');
+          setStatus('Install/enable Google Speech Services to use voice');
         }
       } catch (_) {}
 
@@ -231,7 +240,12 @@ export default function CallScreen({
       Tts.removeAllListeners('tts-finish');
       Tts.removeAllListeners('tts-cancel');
       Tts.removeAllListeners('tts-error');
-      try { Voice.destroy(); } catch (e) {}
+      subStart?.remove();
+      subPartial?.remove();
+      subEnd?.remove();
+      subResults?.remove();
+      subError?.remove();
+      try { LunaSpeech?.destroy(); } catch (e) {}
       Tts.stop();
       socket?.off('voice_reply', handleVoiceReply);
     };
@@ -248,13 +262,19 @@ export default function CallScreen({
   };
 
   const startListening = async () => {
-    if (!isMountedRef.current || isMutedRef.current || isSpeakingRef.current || isProcessing.current || isListeningRef.current) return;
+    if (
+      !isMountedRef.current ||
+      !LunaSpeech ||
+      isMutedRef.current ||
+      isSpeakingRef.current ||
+      isProcessing.current ||
+      isListeningRef.current
+    ) {
+      return;
+    }
     try {
       setPartialText('');
-      await Voice.start('en-US', {
-        EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: 1400,
-        EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS: 1200,
-      });
+      await LunaSpeech.start('en-US');
     } catch (e: any) {
       isListeningRef.current = false;
       setIsListening(false);
@@ -270,7 +290,7 @@ export default function CallScreen({
 
     if (nextMuted) {
       if (listenRetryRef.current) clearTimeout(listenRetryRef.current);
-      try { await Voice.cancel(); } catch (_) {}
+      try { await LunaSpeech?.cancel(); } catch (_) {}
       isListeningRef.current = false;
       setIsListening(false);
       setPartialText('');
@@ -297,8 +317,8 @@ export default function CallScreen({
     } catch (_) {}
   };
 
-  const onSpeechResult = (event: any) => {
-    const said: string = (event?.value?.[0] || '').trim();
+  const handleSpeechText = (rawText: string) => {
+    const said = rawText.trim();
     setPartialText('');
     isListeningRef.current = false;
     setIsListening(false);
@@ -335,8 +355,8 @@ export default function CallScreen({
       if (replyTimeoutRef.current) clearTimeout(replyTimeoutRef.current);
       if (listenRetryRef.current) clearTimeout(listenRetryRef.current);
       if (callState === 'active') {
-        try { await Voice.cancel(); } catch (e) {}
-        try { await Voice.destroy(); } catch (e) {}
+        try { await LunaSpeech?.cancel(); } catch (e) {}
+        try { await LunaSpeech?.destroy(); } catch (e) {}
         Tts.stop();
       }
     } catch (e) {
